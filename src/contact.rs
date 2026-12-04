@@ -1535,6 +1535,14 @@ WHERE addr=?
         self.fingerprint.is_some() || self.id == ContactId::SELF
     }
 
+    /// Returns the IDs of the trusted certifiers that certified the key of the contact,
+    /// e.g. [`crate::key_certification::CERTIFIER_GOVERNIKUS`].
+    ///
+    /// For address-contacts, certified keys for the address of the contact count.
+    pub async fn get_key_certifiers(&self, context: &Context) -> Result<Vec<&'static str>> {
+        crate::key_certification::get_key_certifiers(context, self).await
+    }
+
     /// Returns OpenPGP fingerprint of a contact.
     ///
     /// `None` for address-contacts.

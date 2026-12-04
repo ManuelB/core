@@ -5159,6 +5159,21 @@ int             dc_contact_is_key_contact    (dc_contact_t* contact);
 
 
 /**
+ * Returns the trusted third parties that certified the OpenPGP key of the contact.
+ *
+ * Currently, the only certifier is "governikus" (https://pgp.governikus.de),
+ * certifying keys of persons identified by their German eID.
+ * For address-contacts, certified keys for the address of the contact count.
+ *
+ * @memberof dc_contact_t
+ * @param contact The contact object.
+ * @return Space-separated list of certifier IDs, empty if the key is not certified.
+ *     Must be released using dc_str_unref() after usage.
+ */
+char*           dc_contact_get_key_certifiers (dc_contact_t* contact);
+
+
+/**
  * @class dc_lot_t
  *
  * An object containing a set of values.

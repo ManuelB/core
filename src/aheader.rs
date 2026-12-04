@@ -92,6 +92,9 @@ impl Aheader {
             .and_then(|raw| {
                 SignedPublicKey::from_base64(&raw).context("Autocrypt key cannot be decoded")
             })?;
+        // Third-party signatures cannot be verified with the key itself.
+        let (public_key, _third_party) =
+            crate::key_certification::split_third_party_certifications(public_key);
         public_key
             .verify_bindings()
             .context("Autocrypt key cannot be verified")?;

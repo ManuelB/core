@@ -4065,6 +4065,21 @@ pub unsafe extern "C" fn dc_contact_is_key_contact(contact: *mut dc_contact_t) -
     unsafe { (*contact).contact.is_key_contact() as libc::c_int }
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dc_contact_get_key_certifiers(
+    contact: *mut dc_contact_t,
+) -> *mut libc::c_char {
+    if contact.is_null() {
+        eprintln!("ignoring careless call to dc_contact_get_key_certifiers()");
+        return "".strdup();
+    }
+    let ffi_contact = unsafe { &*contact };
+    block_on(ffi_contact.contact.get_key_certifiers(&ffi_contact.context))
+        .unwrap_or_log_default(&ffi_contact.context, "failed to get key certifiers")
+        .join(" ")
+        .strdup()
+}
+
 // dc_lot_t
 
 pub type dc_lot_t = lot::Lot;

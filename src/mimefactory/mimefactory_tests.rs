@@ -1219,3 +1219,108 @@ async fn normalized_payload(sent: SentMessage<'_>) -> String {
 
     payload
 }
+
+/// Tests that unencrypted messages are sent as "multipart/signed"
+/// if `Config::SignUnencrypted` is enabled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_sign_unencrypted() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    alice.allow_unencrypted().await?;
+    alice
+        .set_config(Config::Displayname, Some("Alice Exämple"))
+        .await?;
+    let bob = tcm.bob().await;
+    bob.allow_unencrypted().await?;
+    let chat_alice = alice.create_email_chat(&bob).await.id;
+
+    // Not signed if disabled.
+    alice
+        .set_config_bool(Config::SignUnencrypted, false)
+        .await?;
+    let sent = alice.send_text(chat_alice, "not signed").await;
+    assert!(!sent.payload().contains("multipart/signed"));
+
+    alice.set_config_bool(Config::SignUnencrypted, true).await?;
+    let text = "Grüße, this is signed!\n\n-- not a footer\nFrom the start of a line";
+    let sent = alice.send_text(chat_alice, text).await;
+    let payload = sent.payload();
+
+    // Only for manual verification with other OpenPGP implementations.
+    if let Ok(path) = std::env::var("DC_TEST_DUMP_SIGNED_MAIL") {
+        std::fs::write(path, payload)?;
+    }
+
+    let mail = mailparse::parse_mail(payload.as_bytes())?;
+    assert_eq!(mail.ctype.mimetype, "multipart/signed");
+    assert_eq!(
+        mail.ctype.params.get("protocol").map(|s| s.as_str()),
+        Some("application/pgp-signature")
+    );
+    assert_eq!(
+        mail.ctype.params.get("micalg").map(|s| s.as_str()),
+        Some("pgp-sha256")
+    );
+    assert_eq!(mail.subparts.len(), 2);
+    assert_eq!(mail.subparts[1].ctype.mimetype, "application/pgp-signature");
+
+    // The headers needed by servers and classic email clients are in the outer message,
+    // each of them only once.
+    for header in ["From", "To", "Subject", "Date", "Message-ID", "Autocrypt"] {
+        assert_eq!(mail.headers.get_all_values(header).len(), 1, "{header}");
+    }
+    // Structural headers of the signed part are not copied.
+    assert_eq!(mail.headers.get_all_values("Content-Type").len(), 1);
+    assert_eq!(
+        mail.headers
+            .get_all_values("Content-Transfer-Encoding")
+            .len(),
+        0
+    );
+
+    // The signed part repeats the headers so that they are protected by the signature.
+    let signed_part = &mail.subparts[0];
+    for header in ["From", "To", "Subject", "Date", "Message-ID"] {
+        assert_eq!(
+            signed_part.headers.get_first_value(header),
+            mail.headers.get_first_value(header),
+            "{header}"
+        );
+    }
+    assert_eq!(
+        signed_part
+            .ctype
+            .params
+            .get("protected-headers")
+            .map(|s| s.as_str()),
+        Some("v1")
+    );
+    assert_eq!(
+        signed_part.ctype.params.get("hp").map(|s| s.as_str()),
+        Some("clear")
+    );
+
+    // The signature is valid for the signed part as it is sent ...
+    let alice_public_key = load_self_public_key(&alice).await?;
+    let alice_fingerprint = alice_public_key.dc_fingerprint();
+    let (_content, signatures) =
+        crate::decrypt::validate_detached_signature(&mail, &[alice_public_key.clone()])
+            .context("not multipart/signed")?;
+    assert!(signatures.contains(&alice_fingerprint));
+
+    // ... and not valid any longer if the message is modified.
+    let tampered = payload.replace("this is signed", "this is forged");
+    assert_ne!(tampered, payload);
+    let tampered_mail = mailparse::parse_mail(tampered.as_bytes())?;
+    let (_content, signatures) =
+        crate::decrypt::validate_detached_signature(&tampered_mail, &[alice_public_key])
+            .context("not multipart/signed")?;
+    assert!(signatures.is_empty());
+
+    // The message is received as usual.
+    let rcvd = bob.recv_msg(&sent).await;
+    assert_eq!(rcvd.text, text);
+    assert!(!rcvd.get_showpadlock());
+
+    Ok(())
+}

@@ -65,6 +65,10 @@ pub enum HeaderDef {
     ChatGroupDescriptionTimestamp,
     ChatGroupAvatar,
     ChatUserAvatar,
+
+    /// Certifications of the sender's key by third parties,
+    /// see [`crate::key_certification`].
+    ChatKeyCertification,
     ChatVoiceMessage,
     ChatGroupMemberRemoved,
     ChatGroupMemberRemovedFpr,

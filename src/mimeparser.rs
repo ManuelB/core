@@ -878,6 +878,13 @@ impl MimeMessage {
     }
 
     async fn parse_headers(&mut self, context: &Context) -> Result<()> {
+        if let Some(value) = self.get_header(HeaderDef::ChatKeyCertification)
+            && let Err(err) =
+                crate::key_certification::save_certification_header(context, value).await
+        {
+            warn!(context, "Cannot use key certification header: {err:#}.");
+        }
+
         self.parse_system_message_headers();
         self.parse_avatar_headers(context)?;
         self.parse_videochat_headers();
@@ -1607,6 +1614,9 @@ impl MimeMessage {
             }
             Ok(key) => key,
         };
+        // Keys exported by other OpenPGP implementations may be certified by third parties.
+        crate::key_certification::save_key_certifications_or_log(context, &key).await;
+        let (key, _third_party) = crate::key_certification::split_third_party_certifications(key);
         if let Err(err) = import_public_key(context, &key).await {
             warn!(context, "Attached PGP key import failed: {err:#}.");
             return Ok(false);

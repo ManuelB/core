@@ -74,6 +74,7 @@ pub mod ephemeral;
 mod imap;
 pub mod imex;
 pub mod key;
+pub mod key_certification;
 mod keyupdate;
 pub mod location;
 pub mod login_param;
