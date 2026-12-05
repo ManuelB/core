@@ -2470,6 +2470,18 @@ impl CommandApi {
         Ok(message_id.to_u32())
     }
 
+    /// Prepares the own OpenPGP key for being certified, e.g. by Governikus:
+    /// makes sure the key has the User ID `Name <addr>` with the display name
+    /// and the primary address of the profile and expires 5 years from now.
+    ///
+    /// Returns the User ID and the timestamp of the expiration as strings.
+    /// Fails if no name is set for the profile.
+    async fn prepare_self_key_for_certification(&self, account_id: u32) -> Result<Vec<String>> {
+        let ctx = self.get_context(account_id).await?;
+        let key = deltachat::key_certification::prepare_self_key_for_certification(&ctx).await?;
+        Ok(vec![key.user_id, key.expires.to_string()])
+    }
+
     /// Sends `text` as a hidden message exchanging payment data to the 1:1 chat.
     ///
     /// The message is sent end-to-end encrypted and signed only;
