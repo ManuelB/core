@@ -2470,6 +2470,41 @@ impl CommandApi {
         Ok(message_id.to_u32())
     }
 
+    /// Sends `text` as a hidden message exchanging payment data to the 1:1 chat.
+    ///
+    /// The message is sent end-to-end encrypted and signed only;
+    /// the receiver gets an `IncomingPaymentInfo` event instead of a visible message.
+    async fn send_payment_info(&self, account_id: u32, chat_id: u32, text: String) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let msg_id =
+            deltachat::payment_info::send_payment_info(&ctx, ChatId::new(chat_id), &text).await?;
+        Ok(msg_id.to_u32())
+    }
+
+    /// Adds a local notice about the exchange of payment data to the chat.
+    ///
+    /// The notice is an info message of the type `PaymentNotice` and is not sent to anyone.
+    async fn add_payment_notice(&self, account_id: u32, chat_id: u32, text: String) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let msg_id =
+            deltachat::payment_info::add_payment_notice(&ctx, ChatId::new(chat_id), &text).await?;
+        Ok(msg_id.to_u32())
+    }
+
+    /// Returns the upper-case hex fingerprint of the OpenPGP key of the contact,
+    /// `None` if the contact has no key.
+    ///
+    /// For `DC_CONTACT_ID_SELF`, the fingerprint of the own key is returned
+    /// if there is one; no key is generated.
+    async fn get_contact_key_fingerprint(
+        &self,
+        account_id: u32,
+        contact_id: u32,
+    ) -> Result<Option<String>> {
+        let ctx = self.get_context(account_id).await?;
+        deltachat::payment_info::get_key_fingerprint(&ctx, ContactId::new(contact_id)).await
+    }
+
     /// Sends a reaction to message.
     ///
     /// A reaction is a string that represents an emoji.

@@ -345,6 +345,9 @@ pub(crate) async fn save_key_certifications(
     if certifications.is_empty() {
         return Ok(());
     }
+    if let Err(err) = merge_certifications_into_self_key(context, key).await {
+        warn!(context, "Cannot add certifications to own key: {err:#}.");
+    }
     ensure_table(context).await?;
     let mut changed = false;
     for certification in certifications {
@@ -373,6 +376,208 @@ pub(crate) async fn save_key_certifications(
         context.emit_event(EventType::ContactsChanged(None));
     }
     Ok(())
+}
+
+/// Adds the certifications of the given public key to the own key
+/// if it is the own key, as sent back by the certifier after certifying it.
+///
+/// Only verified signatures of trusted certifiers are added
+/// to User IDs the own key already has; nothing else of the own key is changed.
+/// Returns whether the own key was changed.
+pub(crate) async fn merge_certifications_into_self_key(
+    context: &Context,
+    key: &SignedPublicKey,
+) -> Result<bool> {
+    // Serialises changes of the own key and guards the cached public key.
+    let mut public_key_cache = context.self_public_key.lock().await;
+
+    // Do not use `load_self_secret_key()` here, it generates a key if there is none.
+    let row: Option<(i64, Vec<u8>)> = context
+        .sql
+        .query_row_optional(
+            "SELECT id, private_key
+             FROM keypairs
+             WHERE id=(SELECT value FROM config WHERE keyname='key_id')",
+            (),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .await?;
+    let Some((key_id, secret_key_bytes)) = row else {
+        return Ok(false);
+    };
+    let mut secret_key = SignedSecretKey::from_slice(&secret_key_bytes)?;
+    if secret_key.primary_key.public_key().fingerprint() != key.primary_key.fingerprint() {
+        return Ok(false);
+    }
+
+    let mut changed = false;
+    for (certification, signature) in verify_certifications(&key.primary_key, &key.details.users) {
+        let Some(user) = secret_key
+            .details
+            .users
+            .iter_mut()
+            .find(|user| user.id.id() == certification.user_id.as_bytes())
+        else {
+            continue;
+        };
+        if !user.signatures.contains(&signature) {
+            user.signatures.push(signature);
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(false);
+    }
+
+    let public_key = secret_key.to_public_key();
+    context
+        .sql
+        .execute(
+            "UPDATE keypairs SET private_key=?, public_key=? WHERE id=?",
+            (
+                DcKey::to_bytes(&secret_key),
+                DcKey::to_bytes(&public_key),
+                key_id,
+            ),
+        )
+        .await?;
+    *public_key_cache = None;
+    drop(public_key_cache);
+
+    info!(context, "Added certifications to own key.");
+    context.emit_event(EventType::ContactsChanged(Some(ContactId::SELF)));
+    Ok(true)
+}
+
+/// Maximum size of data searched for certified keys by [`save_certifications_from_data`].
+const MAX_SCANNED_LEN: usize = 512 * 1024;
+
+const ARMOR_PUBLIC_KEY: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
+const ARMOR_PUBLIC_KEY_END: &str = "-----END PGP PUBLIC KEY BLOCK-----";
+const ARMOR_MESSAGE: &str = "-----BEGIN PGP MESSAGE-----";
+const ARMOR_MESSAGE_END: &str = "-----END PGP MESSAGE-----";
+
+/// Returns the public keys found in the data:
+/// all ASCII-armored blocks or, if there is none, a binary key.
+fn public_keys_from_data(data: &[u8]) -> Vec<SignedPublicKey> {
+    let mut keys = Vec::new();
+    let text = String::from_utf8_lossy(data);
+    let mut rest: &str = &text;
+    while let Some(start) = rest.find(ARMOR_PUBLIC_KEY) {
+        let block = rest.get(start..).unwrap_or_default();
+        let Some(end) = block.find(ARMOR_PUBLIC_KEY_END) else {
+            break;
+        };
+        let end = end.saturating_add(ARMOR_PUBLIC_KEY_END.len());
+        if let Ok(key) = SignedPublicKey::from_asc(block.get(..end).unwrap_or_default()) {
+            keys.push(key);
+        }
+        rest = block.get(end..).unwrap_or_default();
+    }
+    if keys.is_empty()
+        && !text.contains("-----BEGIN PGP")
+        && let Ok(key) = SignedPublicKey::from_slice(data)
+    {
+        keys.push(key);
+    }
+    keys
+}
+
+/// Decrypts an OpenPGP message that is encrypted to an own key.
+///
+/// Signatures are not checked: the result is only searched for keys
+/// whose certifications are self-authenticating.
+async fn decrypt_openpgp_message(context: &Context, data: &[u8]) -> Result<Vec<u8>> {
+    use pgp::composed::{DecryptionOptions, Esk, Message, TheRing};
+
+    let secret_keys = crate::key::load_self_secret_keyring(context).await?;
+    anyhow::ensure!(!secret_keys.is_empty(), "No own key");
+    let data = data.to_vec();
+    tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let text = String::from_utf8_lossy(&data);
+        let msg = if let Some(start) = text.find(ARMOR_MESSAGE) {
+            let block = text.get(start..).unwrap_or_default();
+            let end = block
+                .find(ARMOR_MESSAGE_END)
+                .map(|end| end.saturating_add(ARMOR_MESSAGE_END.len()))
+                .context("Unterminated OpenPGP message")?;
+            let block = block.get(..end).unwrap_or_default().as_bytes().to_vec();
+            Message::from_armor(std::io::Cursor::new(block))?.0
+        } else {
+            Message::from_bytes(std::io::Cursor::new(data.clone()))?
+        };
+        let Message::Encrypted { esk, .. } = &msg else {
+            anyhow::bail!("Not an encrypted message");
+        };
+        anyhow::ensure!(
+            esk.iter()
+                .any(|esk| matches!(esk, Esk::PublicKeyEncryptedSessionKey(_))),
+            "Not encrypted to a public key"
+        );
+        let ring = TheRing {
+            secret_keys: secret_keys.iter().collect(),
+            decrypt_options: DecryptionOptions::new(),
+            ..Default::default()
+        };
+        let (plain, _ring_result) = msg.decrypt_the_ring(ring, true)?;
+        let mut plain = plain.decompress()?;
+        Ok(plain.as_data_vec()?)
+    })
+    .await?
+}
+
+/// Searches a text or an attachment of a received message for certified public keys
+/// and stores their certifications, see [`save_key_certifications`].
+///
+/// Finds ASCII-armored and binary public keys, also inside an OpenPGP message
+/// that is encrypted to the own key. This is how certifiers like Governikus
+/// send back the certified key.
+/// Errors are logged only: most data is not a key at all.
+pub(crate) async fn save_certifications_from_data(context: &Context, data: &[u8]) {
+    if data.is_empty() || data.len() > MAX_SCANNED_LEN {
+        return;
+    }
+    // Cheap checks first, this is called for every text and attachment:
+    // armored data is recognized by its header line,
+    // binary data by the first packet (public key, public-key encrypted session key
+    // or a marker packet).
+    let has_armored_key = memmem(data, ARMOR_PUBLIC_KEY.as_bytes());
+    let has_armored_message = memmem(data, ARMOR_MESSAGE.as_bytes());
+    let may_be_binary_key = matches!(data.first(), Some(0x98 | 0x99 | 0xc6));
+    let may_be_binary_message = matches!(data.first(), Some(0x84 | 0x85 | 0xc1 | 0xca));
+    if !(has_armored_key || has_armored_message || may_be_binary_key || may_be_binary_message) {
+        return;
+    }
+
+    let mut keys = if has_armored_key || may_be_binary_key {
+        public_keys_from_data(data)
+    } else {
+        Vec::new()
+    };
+    if keys.is_empty() && (has_armored_message || may_be_binary_message) {
+        match decrypt_openpgp_message(context, data).await {
+            Ok(plain) if plain.len() <= MAX_SCANNED_LEN => {
+                keys = public_keys_from_data(&plain);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                info!(
+                    context,
+                    "Not searching OpenPGP message for certified keys: {err:#}."
+                );
+            }
+        }
+    }
+    for key in keys {
+        save_key_certifications_or_log(context, &key).await;
+    }
+}
+
+/// Returns whether `needle` occurs in `haystack`.
+fn memmem(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 /// Stores the certifications from a `Chat-Key-Certification` header.
@@ -765,6 +970,194 @@ mod tests {
         let contact = Contact::get_by_id(&bob, contact_id).await?;
         assert!(contact.get_key_certifiers(&bob).await?.is_empty());
 
+        Ok(())
+    }
+    /// Carol with her key as it was before the certifier certified it.
+    async fn uncertified_carol() -> TestContext {
+        let mut secret_key = carol_secret_key();
+        let primary_key = secret_key.primary_key.public_key().clone();
+        for user in &mut secret_key.details.users {
+            user.signatures
+                .retain(|signature| is_issued_by(signature, &primary_key));
+        }
+        let carol = TestContext::builder()
+            .with_key_pair(secret_key)
+            .with_address("carol-certified@example.org".to_string())
+            .with_id_offset(8000)
+            .build(None)
+            .await;
+        carol.allow_unencrypted().await.unwrap();
+        carol
+    }
+
+    async fn self_certifiers(context: &TestContext) -> Vec<&'static str> {
+        Contact::get_by_id(context, ContactId::SELF)
+            .await
+            .unwrap()
+            .get_key_certifiers(context)
+            .await
+            .unwrap()
+    }
+
+    fn mail_from_certifier(content_type: &str, body: &str) -> String {
+        let body = body.replace("\r\n", "\n").replace('\n', "\r\n");
+        format!(
+            "From: Certifier <certifier@example.com>\r\n\
+             To: carol-certified@example.org\r\n\
+             Subject: Your certified key\r\n\
+             Message-ID: <certified-{}@example.com>\r\n\
+             Date: Sun, 22 Mar 2026 22:37:57 +0000\r\n\
+             MIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=\"bound\"\r\n\
+             \r\n\
+             --bound\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             \r\n\
+             Your key is attached.\r\n\
+             --bound\r\n\
+             Content-Type: {content_type}; name=\"key.asc\"\r\n\
+             Content-Disposition: attachment; filename=\"key.asc\"\r\n\
+             \r\n\
+             {body}\r\n\
+             --bound--\r\n",
+            body.len()
+        )
+    }
+
+    /// The certifier sends the certified key back by e-mail:
+    /// the certification is added to the own key automatically.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_certification_of_own_key_from_attachment() -> Result<()> {
+        let carol = uncertified_carol().await;
+        assert!(self_certifiers(&carol).await.is_empty());
+        let secret_key_before = crate::key::load_self_secret_key(&carol).await?;
+        let public_key_before = crate::key::load_self_public_key(&carol).await?;
+
+        let raw = mail_from_certifier(
+            "application/pgp-keys",
+            include_str!("../test-data/key/carol-certified-public.asc"),
+        );
+        carol.evtracker.clear_events();
+        receive_imf(&carol, raw.as_bytes(), false).await?;
+        carol
+            .evtracker
+            .get_matching(|evt| matches!(evt, EventType::ContactsChanged(Some(ContactId::SELF))))
+            .await;
+
+        assert_eq!(self_certifiers(&carol).await, vec![CERTIFIER_TEST]);
+        let secret_key = crate::key::load_self_secret_key(&carol).await?;
+        assert_eq!(secret_key.primary_key, secret_key_before.primary_key);
+        assert_eq!(secret_key.secret_subkeys, secret_key_before.secret_subkeys);
+        assert_eq!(
+            secret_key.details.users.len(),
+            secret_key_before.details.users.len()
+        );
+        assert!(certification_header_value(&secret_key).is_some());
+        // The public key used for Autocrypt is still accepted by other clients.
+        let public_key = crate::key::load_self_public_key(&carol).await?;
+        assert_eq!(
+            public_key.dc_fingerprint(),
+            public_key_before.dc_fingerprint()
+        );
+        let (public_key, _third_party) = split_third_party_certifications(public_key);
+        public_key.verify_bindings()?;
+
+        // Receiving the key again does not change anything.
+        assert!(!merge_certifications_into_self_key(&carol, &carol_public_key()).await?);
+        Ok(())
+    }
+
+    /// The certified key may also come as an attachment of another type,
+    /// inline or encrypted to the own key.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_certification_of_own_key_from_other_formats() -> Result<()> {
+        let armored = include_str!("../test-data/key/carol-certified-public.asc");
+
+        let carol = uncertified_carol().await;
+        let raw = mail_from_certifier("application/octet-stream", armored);
+        receive_imf(&carol, raw.as_bytes(), false).await?;
+        assert_eq!(self_certifiers(&carol).await, vec![CERTIFIER_TEST]);
+
+        let carol = uncertified_carol().await;
+        let text = format!("Dear Carol,\nthis is your key:\n\n{armored}\nBye");
+        save_certifications_from_data(&carol, text.as_bytes()).await;
+        assert_eq!(self_certifiers(&carol).await, vec![CERTIFIER_TEST]);
+
+        let carol = uncertified_carol().await;
+        save_certifications_from_data(&carol, &DcKey::to_bytes(&carol_public_key())).await;
+        assert_eq!(self_certifiers(&carol).await, vec![CERTIFIER_TEST]);
+
+        // Encrypted to the own key, as an armored or a binary OpenPGP message.
+        let carol = uncertified_carol().await;
+        let encrypted = crate::pgp::pk_encrypt(
+            armored.as_bytes().to_vec(),
+            vec![crate::key::load_self_public_key(&carol).await?],
+            None,
+            true,
+            crate::pgp::SeipdVersion::V1,
+        )?;
+        let raw = mail_from_certifier("application/octet-stream", &encrypted);
+        receive_imf(&carol, raw.as_bytes(), false).await?;
+        assert_eq!(self_certifiers(&carol).await, vec![CERTIFIER_TEST]);
+
+        let carol = uncertified_carol().await;
+        let (binary, _headers) = pgp::composed::Message::from_armor(std::io::Cursor::new(
+            encrypted.clone().into_bytes(),
+        ))?;
+        drop(binary);
+        let dearmored = {
+            let mut dearmor = pgp::armor::Dearmor::new(std::io::Cursor::new(encrypted.as_bytes()));
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut dearmor, &mut bytes)?;
+            bytes
+        };
+        save_certifications_from_data(&carol, &dearmored).await;
+        assert_eq!(self_certifiers(&carol).await, vec![CERTIFIER_TEST]);
+
+        // A message encrypted to someone else is ignored.
+        let carol = uncertified_carol().await;
+        let alice = TestContext::new_alice().await;
+        let encrypted = crate::pgp::pk_encrypt(
+            armored.as_bytes().to_vec(),
+            vec![crate::key::load_self_public_key(&alice).await?],
+            None,
+            true,
+            crate::pgp::SeipdVersion::V1,
+        )?;
+        save_certifications_from_data(&carol, encrypted.as_bytes()).await;
+        assert!(self_certifiers(&carol).await.is_empty());
+        Ok(())
+    }
+
+    /// Certifications of other keys and certifications that are not valid
+    /// must never end up in the own key.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_own_key_ignores_foreign_certifications() -> Result<()> {
+        // The certified key of Carol is not the key of Alice.
+        let alice = TestContext::new_alice().await;
+        let secret_key_before = DcKey::to_bytes(&crate::key::load_self_secret_key(&alice).await?);
+        assert!(!merge_certifications_into_self_key(&alice, &carol_public_key()).await?);
+        save_certifications_from_data(
+            &alice,
+            include_bytes!("../test-data/key/carol-certified-public.asc"),
+        )
+        .await;
+        assert!(self_certifiers(&alice).await.is_empty());
+        assert_eq!(
+            DcKey::to_bytes(&crate::key::load_self_secret_key(&alice).await?),
+            secret_key_before
+        );
+
+        // A certification moved to another User ID is not valid.
+        let carol = uncertified_carol().await;
+        let mut forged = carol_public_key();
+        let user = forged.details.users.first_mut().unwrap();
+        user.id = pgp::packet::UserId::from_str(
+            pgp::types::PacketHeaderVersion::New,
+            "Mallory <mallory@example.org>",
+        )?;
+        assert!(!merge_certifications_into_self_key(&carol, &forged).await?);
+        assert!(self_certifiers(&carol).await.is_empty());
         Ok(())
     }
 }

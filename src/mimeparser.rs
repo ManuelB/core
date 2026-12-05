@@ -68,6 +68,10 @@ pub(crate) struct MimeMessage {
 
     /// Whether the message is incoming or outgoing (self-sent).
     pub incoming: bool,
+
+    /// Whether the message exchanges payment data and is therefore hidden,
+    /// see [`crate::payment_info`].
+    pub(crate) is_payment_info: bool,
     /// The List-Post address is only set for mailing lists. Users can send
     /// messages to this address to post them to the list.
     pub list_post: Option<String>,
@@ -260,6 +264,10 @@ pub enum SystemMessage {
 
     /// Message unpinned. The unpinned message is referred in `In-Reply-To:` header.
     MessageUnpinned = 72,
+
+    /// Local notice about the exchange of payment data, see [`crate::payment_info`].
+    /// Tapping it lets the UI show the payment status of the chat.
+    PaymentNotice = 90,
 }
 
 impl MimeMessage {
@@ -644,6 +652,7 @@ impl MimeMessage {
             is_forwarded: false,
             mdn_reports: Vec::new(),
             is_system_message: SystemMessage::Unknown,
+            is_payment_info: false,
             location_kml: None,
             message_kml: None,
             sync_items: None,
@@ -878,6 +887,8 @@ impl MimeMessage {
     }
 
     async fn parse_headers(&mut self, context: &Context) -> Result<()> {
+        self.is_payment_info = self.get_header(HeaderDef::ChatPaymentInfo).is_some();
+
         if let Some(value) = self.get_header(HeaderDef::ChatKeyCertification)
             && let Err(err) =
                 crate::key_certification::save_certification_header(context, value).await
@@ -1381,6 +1392,13 @@ impl MimeMessage {
                             }
                         };
 
+                        // Certifiers may send the certified key inline.
+                        crate::key_certification::save_certifications_from_data(
+                            context,
+                            decoded_data.as_bytes(),
+                        )
+                        .await;
+
                         let is_plaintext = mime_type == mime::TEXT_PLAIN;
                         let mut dehtml_failed = false;
 
@@ -1488,10 +1506,13 @@ impl MimeMessage {
         is_related: bool,
     ) -> Result<()> {
         // Process attached PGP keys.
-        if mime_type.type_() == mime::APPLICATION
-            && mime_type.subtype().as_str() == "pgp-keys"
-            && Self::try_set_peer_key_from_file_part(context, decoded_data).await?
-        {
+        let is_pgp_keys =
+            mime_type.type_() == mime::APPLICATION && mime_type.subtype().as_str() == "pgp-keys";
+        if !is_pgp_keys {
+            // Certified keys are also sent with other types, e.g. as encrypted attachments.
+            crate::key_certification::save_certifications_from_data(context, decoded_data).await;
+        }
+        if is_pgp_keys && Self::try_set_peer_key_from_file_part(context, decoded_data).await? {
             return Ok(());
         }
         let mut part = Part::default();

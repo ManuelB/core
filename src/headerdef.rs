@@ -69,6 +69,10 @@ pub enum HeaderDef {
     /// Certifications of the sender's key by third parties,
     /// see [`crate::key_certification`].
     ChatKeyCertification,
+
+    /// Marks a hidden message exchanging payment data,
+    /// see [`crate::payment_info`].
+    ChatPaymentInfo,
     ChatVoiceMessage,
     ChatGroupMemberRemoved,
     ChatGroupMemberRemovedFpr,

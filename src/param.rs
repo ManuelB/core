@@ -77,6 +77,10 @@ pub enum Param {
     /// For Messages: Render message as a RFC 9078 reaction.
     Reaction = b'x',
 
+    /// For Messages: the message exchanges payment data and is hidden,
+    /// see [`crate::payment_info`].
+    PaymentInfo = b'Z',
+
     /// For Messages: Additional reactions that go to the `Chat-Broadcast-States:` header
     BroadcastReactions = b'X',
 

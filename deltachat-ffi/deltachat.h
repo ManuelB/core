@@ -4471,6 +4471,7 @@ int             dc_msg_is_info                (const dc_msg_t* msg);
  * - DC_INFO_GROUP_DESCRIPTION_CHANGED (70) - Info-message "Description changed", UI should open the profile with the description
  * - DC_INFO_MESSAGE_PINNED (71) - Message pinned, UI should scroll to the pinned message returned by dc_msg_get_parent()
  * - DC_INFO_MESSAGE_UNPINNED (72) - Message unpinned, UI should scroll to the pinned message returned by dc_msg_get_parent()
+ * - DC_INFO_PAYMENT_NOTICE (90) - Local notice about the exchange of payment data, UI should show the payment status of the chat
  *
  * For the messages that refer to a CONTACT,
  * dc_msg_get_info_contact_id() returns the contact ID.
@@ -4532,6 +4533,7 @@ uint32_t        dc_msg_get_info_contact_id    (const dc_msg_t* msg);
 #define         DC_INFO_GROUP_DESCRIPTION_CHANGED 70
 #define         DC_INFO_MESSAGE_PINNED            71
 #define         DC_INFO_MESSAGE_UNPINNED          72
+#define         DC_INFO_PAYMENT_NOTICE            90
 
 
 /**
@@ -6486,6 +6488,19 @@ void dc_event_unref(dc_event_t* event);
  * `delete_transport`.
  */
 #define DC_EVENT_TRANSPORTS_MODIFIED           2600
+
+/**
+ * A hidden message exchanging payment data was received
+ * end-to-end encrypted and signed.
+ * The UI reads the text of the message and processes it;
+ * the message is not shown in the chat.
+ *
+ * Such messages are sent by the JSON-RPC call `send_payment_info`.
+ *
+ * @param data1 (int) chat_id
+ * @param data2 (int) msg_id
+ */
+#define DC_EVENT_INCOMING_PAYMENT_INFO        2700
 
 
 /**

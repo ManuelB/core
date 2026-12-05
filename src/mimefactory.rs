@@ -1282,6 +1282,22 @@ impl MimeFactory {
             }
         }
 
+        if self
+            .msg
+            .param
+            .get_int(Param::PaymentInfo)
+            .unwrap_or_default()
+            != 0
+        {
+            // The receiver hides the message and passes it to the UI,
+            // see `crate::payment_info`.
+            anyhow::ensure!(self.will_be_encrypted(), "Payment info must be encrypted");
+            headers.push((
+                "Chat-Payment-Info",
+                mail_builder::headers::raw::Raw::new("1").into(),
+            ));
+        }
+
         if let Some(original_rfc724_mid) = self.msg.param.get(Param::TextEditFor) {
             headers.push((
                 "Chat-Edit",
@@ -1726,6 +1742,7 @@ impl MimeFactory {
                 SystemMessage::CallEnded => {}
                 SystemMessage::MessagePinned => {}
                 SystemMessage::MessageUnpinned => {}
+                SystemMessage::PaymentNotice => {}
             }
 
             if command == SystemMessage::GroupDescriptionChanged
@@ -1982,7 +1999,12 @@ impl MimeFactory {
 
         let is_reaction = msg.param.get_int(Param::Reaction).unwrap_or_default() != 0;
 
-        let footer = if is_reaction { "" } else { &self.selfstatus };
+        let is_payment_info = msg.param.get_int(Param::PaymentInfo).unwrap_or_default() != 0;
+        let footer = if is_reaction || is_payment_info {
+            ""
+        } else {
+            &self.selfstatus
+        };
 
         let message_text = if self.pre_message_mode == PreMessageMode::Post {
             "".to_string()

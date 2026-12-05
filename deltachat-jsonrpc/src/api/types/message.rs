@@ -437,6 +437,9 @@ pub enum SystemMessageType {
     CallEnded,
     MessagePinned,
     MessageUnpinned,
+
+    /// Local notice about the exchange of payment data.
+    PaymentNotice,
 }
 
 impl From<deltachat::mimeparser::SystemMessage> for SystemMessageType {
@@ -468,6 +471,7 @@ impl From<deltachat::mimeparser::SystemMessage> for SystemMessageType {
             SystemMessage::CallEnded => SystemMessageType::CallEnded,
             SystemMessage::MessagePinned => SystemMessageType::MessagePinned,
             SystemMessage::MessageUnpinned => SystemMessageType::MessageUnpinned,
+            SystemMessage::PaymentNotice => SystemMessageType::PaymentNotice,
         }
     }
 }
