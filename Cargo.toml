@@ -34,6 +34,106 @@ opt-level = "z"
 codegen-units = 1
 strip = true
 
+# The prover of identity proofs is optimized for speed, see `src/identity_proof.rs`:
+# with `opt-level = "z"`, creating a proof takes several times as long.
+[profile.dev.package.zkid-stark]
+opt-level = 3
+[profile.dev.package.zkid-statement]
+opt-level = 3
+[profile.dev.package.p3-air]
+opt-level = 3
+[profile.dev.package.p3-baby-bear]
+opt-level = 3
+[profile.dev.package.p3-challenger]
+opt-level = 3
+[profile.dev.package.p3-commit]
+opt-level = 3
+[profile.dev.package.p3-dft]
+opt-level = 3
+[profile.dev.package.p3-field]
+opt-level = 3
+[profile.dev.package.p3-fri]
+opt-level = 3
+[profile.dev.package.p3-keccak]
+opt-level = 3
+[profile.dev.package.p3-matrix]
+opt-level = 3
+[profile.dev.package.p3-maybe-rayon]
+opt-level = 3
+[profile.dev.package.p3-mds]
+opt-level = 3
+[profile.dev.package.p3-merkle-tree]
+opt-level = 3
+[profile.dev.package.p3-monty-31]
+opt-level = 3
+[profile.dev.package.p3-poseidon1]
+opt-level = 3
+[profile.dev.package.p3-poseidon2]
+opt-level = 3
+[profile.dev.package.p3-security]
+opt-level = 3
+[profile.dev.package.p3-symmetric]
+opt-level = 3
+[profile.dev.package.p3-uni-stark]
+opt-level = 3
+[profile.dev.package.p3-util]
+opt-level = 3
+[profile.dev.package.num-bigint]
+opt-level = 3
+[profile.release.package.zkid-stark]
+opt-level = 3
+[profile.release.package.zkid-statement]
+opt-level = 3
+[profile.release.package.p3-air]
+opt-level = 3
+[profile.release.package.p3-baby-bear]
+opt-level = 3
+[profile.release.package.p3-challenger]
+opt-level = 3
+[profile.release.package.p3-commit]
+opt-level = 3
+[profile.release.package.p3-dft]
+opt-level = 3
+[profile.release.package.p3-field]
+opt-level = 3
+[profile.release.package.p3-fri]
+opt-level = 3
+[profile.release.package.p3-keccak]
+opt-level = 3
+[profile.release.package.p3-matrix]
+opt-level = 3
+[profile.release.package.p3-maybe-rayon]
+opt-level = 3
+[profile.release.package.p3-mds]
+opt-level = 3
+[profile.release.package.p3-merkle-tree]
+opt-level = 3
+[profile.release.package.p3-monty-31]
+opt-level = 3
+[profile.release.package.p3-poseidon1]
+opt-level = 3
+[profile.release.package.p3-poseidon2]
+opt-level = 3
+[profile.release.package.p3-security]
+opt-level = 3
+[profile.release.package.p3-symmetric]
+opt-level = 3
+[profile.release.package.p3-uni-stark]
+opt-level = 3
+[profile.release.package.p3-util]
+opt-level = 3
+# The same holds for passport attestations, see `src/passport.rs`.
+[profile.release.package.passport-stark]
+opt-level = 3
+[profile.dev.package.passport-stark]
+opt-level = 3
+[profile.release.package.p3-koala-bear]
+opt-level = 3
+[profile.dev.package.p3-koala-bear]
+opt-level = 3
+[profile.release.package.num-bigint]
+opt-level = 3
+
 [dependencies]
 deltachat_derive = { path = "./deltachat_derive" }
 deltachat-contact-tools = { workspace = true }
@@ -90,6 +190,9 @@ serde_json = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 sha-1 = "0.10"
 sha2 = "0.10"
+passport-stark = { path = "./passport-stark" }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+rsa = { version = "0.9", default-features = false, features = ["std"] }
 shadowsocks = { version = "1.23.1", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
 smallvec = "1.15.1"
 strum = "0.28"
@@ -105,6 +208,7 @@ tokio-util = { workspace = true }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }
 toml = "0.9"
 url = "2.5.9"
+zkid-stark = { path = "zkid/stark" }
 uuid = { version = "1", features = ["serde", "v4"] }
 walkdir = "2.5.0"
 webpki-roots = "1.0.10"
@@ -134,6 +238,7 @@ members = [
   "deltachat-time",
   "format-flowed",
   "deltachat-contact-tools",
+  "passport-stark",
   "fuzz",
 ]
 

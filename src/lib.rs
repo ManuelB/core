@@ -71,9 +71,11 @@ mod decrypt;
 pub mod download;
 mod e2ee;
 pub mod ephemeral;
+pub mod identity_proof;
 mod imap;
 pub mod imex;
 pub mod key;
+pub mod key_certification;
 mod keyupdate;
 pub mod location;
 pub mod login_param;
@@ -81,6 +83,8 @@ pub mod message;
 mod mimefactory;
 pub mod mimeparser;
 mod param;
+pub mod passport;
+pub mod payment_info;
 #[cfg(not(feature = "internals"))]
 mod pgp;
 #[cfg(feature = "internals")]

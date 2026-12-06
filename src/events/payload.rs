@@ -119,6 +119,17 @@ pub enum EventType {
         reaction: Reaction,
     },
 
+    /// A hidden message exchanging payment data was received
+    /// end-to-end encrypted and signed, see [`crate::payment_info`].
+    /// The UI processes the text of the message.
+    IncomingPaymentInfo {
+        /// ID of the chat which the message belongs to.
+        chat_id: ChatId,
+
+        /// ID of the hidden message.
+        msg_id: MsgId,
+    },
+
     /// A webxdc wants an info message or a changed summary to be notified.
     IncomingWebxdcNotify {
         /// ID of the chat.

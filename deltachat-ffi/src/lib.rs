@@ -538,6 +538,7 @@ pub unsafe extern "C" fn dc_event_get_id(event: *mut dc_event_t) -> libc::c_int 
         EventType::OutgoingCallAccepted { .. } => 2570,
         EventType::CallEnded { .. } => 2580,
         EventType::TransportsModified => 2600,
+        EventType::IncomingPaymentInfo { .. } => 2700,
         #[allow(unreachable_patterns)]
         #[cfg(test)]
         _ => unreachable!("This is just to silence a rust_analyzer false-positive"),
@@ -578,6 +579,7 @@ pub unsafe extern "C" fn dc_event_get_data1_int(event: *mut dc_event_t) -> libc:
         EventType::MsgsChanged { chat_id, .. }
         | EventType::ReactionsChanged { chat_id, .. }
         | EventType::IncomingMsg { chat_id, .. }
+        | EventType::IncomingPaymentInfo { chat_id, .. }
         | EventType::MsgsNoticed(chat_id)
         | EventType::MsgDelivered { chat_id, .. }
         | EventType::MsgFailed { chat_id, .. }
@@ -668,6 +670,7 @@ pub unsafe extern "C" fn dc_event_get_data2_int(event: *mut dc_event_t) -> libc:
         | EventType::IncomingReaction { msg_id, .. }
         | EventType::IncomingWebxdcNotify { msg_id, .. }
         | EventType::IncomingMsg { msg_id, .. }
+        | EventType::IncomingPaymentInfo { msg_id, .. }
         | EventType::MsgDelivered { msg_id, .. }
         | EventType::MsgFailed { msg_id, .. }
         | EventType::MsgRead { msg_id, .. }
@@ -736,6 +739,7 @@ pub unsafe extern "C" fn dc_event_get_data2_str(event: *mut dc_event_t) -> *mut 
         EventType::MsgsChanged { .. }
         | EventType::ReactionsChanged { .. }
         | EventType::IncomingMsg { .. }
+        | EventType::IncomingPaymentInfo { .. }
         | EventType::ImapInboxIdle
         | EventType::MsgsNoticed(_)
         | EventType::MsgDelivered { .. }
@@ -4062,6 +4066,21 @@ pub unsafe extern "C" fn dc_contact_is_key_contact(contact: *mut dc_contact_t) -
         return 0;
     }
     unsafe { (*contact).contact.is_key_contact() as libc::c_int }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dc_contact_get_key_certifiers(
+    contact: *mut dc_contact_t,
+) -> *mut libc::c_char {
+    if contact.is_null() {
+        eprintln!("ignoring careless call to dc_contact_get_key_certifiers()");
+        return "".strdup();
+    }
+    let ffi_contact = unsafe { &*contact };
+    block_on(ffi_contact.contact.get_key_certifiers(&ffi_contact.context))
+        .unwrap_or_log_default(&ffi_contact.context, "failed to get key certifiers")
+        .join(" ")
+        .strdup()
 }
 
 // dc_lot_t

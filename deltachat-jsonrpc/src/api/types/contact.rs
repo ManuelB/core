@@ -44,6 +44,10 @@ pub struct ContactObject {
     /// Is the contact a key contact.
     is_key_contact: bool,
 
+    /// IDs of the trusted certifiers that certified the OpenPGP key of the contact,
+    /// e.g. "governikus" for <https://pgp.governikus.de>.
+    key_certifiers: Vec<String>,
+
     /// Is encryption available for this contact.
     ///
     /// This can only be true for key-contacts.
@@ -80,6 +84,12 @@ impl ContactObject {
             profile_image, //BLOBS
             is_blocked: contact.is_blocked(),
             is_key_contact: contact.is_key_contact(),
+            key_certifiers: contact
+                .get_key_certifiers(context)
+                .await?
+                .into_iter()
+                .map(|certifier| certifier.to_string())
+                .collect(),
             e2ee_avail: contact.e2ee_avail(context).await?,
             last_seen: contact.last_seen(),
             freshness: contact.get_freshness().into(),

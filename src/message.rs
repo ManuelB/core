@@ -1086,6 +1086,7 @@ impl Message {
             | SystemMessage::CallEnded
             | SystemMessage::MessagePinned // UI should scroll to pinned message on tapping
             | SystemMessage::MessageUnpinned // UI should scroll to unpinned message on tapping
+            | SystemMessage::PaymentNotice // UI shows the payment status on tapping
             | SystemMessage::Unknown => Ok(None),
         }
     }

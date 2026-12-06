@@ -12,6 +12,7 @@ use mail_builder::headers::address::Address;
 use mail_builder::headers::raw::Raw;
 use mail_builder::headers::text::Text;
 use mail_builder::mime::MimePart;
+use pgp::crypto::hash::HashAlgorithm;
 use tokio::fs;
 
 use crate::aheader::{Aheader, EncryptPreference};
@@ -38,7 +39,9 @@ use crate::smtp::queue::{
     Encryption as QueuedEncryption, QueuedMail, SideEffects as QueueSideEffects, ToBeQueuedMail,
 };
 use crate::stock_str;
-use crate::tools::{IsNoneOrEmpty, create_outgoing_rfc724_mid, remove_subject_prefix, time};
+use crate::tools::{
+    IsNoneOrEmpty, create_id, create_outgoing_rfc724_mid, remove_subject_prefix, time,
+};
 use crate::webxdc::StatusUpdateSerial;
 
 /// Maximum attachment file size.
@@ -331,6 +334,23 @@ pub(crate) fn render_queued_mail(
         );
     }
 
+    if should_attach_pubkey
+        && let Some(value) = crate::key_certification::certification_header_value(secret_key)
+    {
+        // Certifications of the own key by trusted third parties, e.g. by Governikus.
+        // They cannot be part of the key in the Autocrypt header
+        // as other clients do not accept keys with third-party signatures there.
+        add_header(
+            b"Chat-Key-Certification: ",
+            &mail_builder::headers::raw::Raw::new(value),
+            if is_encrypted {
+                &mut inner_headers
+            } else {
+                &mut outer_headers
+            },
+        );
+    }
+
     if is_encrypted {
         // Copy not protected headers to outer headers.
         let (parsed_headers, _index) = mailparse::parse_headers(&raw_message)?;
@@ -373,7 +393,18 @@ pub(crate) fn render_queued_mail(
     let sign_key = if should_sign { Some(secret_key) } else { None };
 
     let message = match encryption {
-        QueuedEncryption::No => raw_message,
+        QueuedEncryption::No => {
+            if let Some(sign_key) = sign_key {
+                sign_unencrypted_message(
+                    &inner_headers,
+                    &raw_message,
+                    sign_key,
+                    &mut outer_headers,
+                )?
+            } else {
+                raw_message
+            }
+        }
         QueuedEncryption::Asymmetric { encryption_pubkeys } => {
             let mut full_raw_message = inner_headers.clone();
             full_raw_message.extend(raw_message);
@@ -426,6 +457,97 @@ pub(crate) fn render_queued_mail(
         message: String::from_utf8_lossy(&full_message).to_string(),
         rfc724_mid,
     })
+}
+
+/// Wraps an unencrypted message into "multipart/signed"
+/// as defined by RFC 3156 "MIME Security with OpenPGP".
+///
+/// `inner_headers` (`From`, `Message-ID`) and `raw_message` (the remaining headers and the body)
+/// together form the signed part, so that these headers are protected by the signature.
+/// As the headers of a MIME part are not regarded by mail servers and classic email clients,
+/// the headers of `raw_message` are also copied to `outer_headers`.
+///
+/// Returns the remaining headers and the body of the message to be sent.
+fn sign_unencrypted_message(
+    inner_headers: &[u8],
+    raw_message: &[u8],
+    sign_key: &SignedSecretKey,
+    outer_headers: &mut Vec<u8>,
+) -> Result<Vec<u8>> {
+    let (parsed_headers, _index) = mailparse::parse_headers(raw_message)?;
+    for parsed_header in parsed_headers {
+        let header_name = parsed_header.get_key_ref().to_lowercase();
+        if header_name == "mime-version"
+            || header_name == "content-type"
+            || header_name == "content-transfer-encoding"
+            || header_name == "content-disposition"
+        {
+            // Structural headers describe the signed part only, see
+            // <https://www.rfc-editor.org/rfc/rfc9787.html#structural-header-fields>.
+            continue;
+        }
+        outer_headers.extend(parsed_header.get_key_raw());
+        outer_headers.extend(b": ");
+        outer_headers.extend(parsed_header.get_value_raw());
+        outer_headers.extend(b"\r\n");
+    }
+
+    // The signature is calculated over the part exactly as it is sent,
+    // including its headers, but without the line break preceding the boundary.
+    let mut signed_part = inner_headers.to_vec();
+    signed_part.extend(raw_message);
+    while signed_part.ends_with(b"\r\n") {
+        signed_part.truncate(signed_part.len().saturating_sub(2));
+    }
+
+    let (signature, hash_alg) = crate::pgp::pk_calc_signature(&signed_part, sign_key)?;
+    let micalg = match hash_alg {
+        HashAlgorithm::Sha1 => "pgp-sha1",
+        HashAlgorithm::Sha224 => "pgp-sha224",
+        HashAlgorithm::Sha256 => "pgp-sha256",
+        HashAlgorithm::Sha384 => "pgp-sha384",
+        HashAlgorithm::Sha512 => "pgp-sha512",
+        _ => bail!("Unsupported hash algorithm {hash_alg:?} for signing"),
+    };
+
+    // 144 random bits make it practically impossible
+    // that the boundary appears in the signed part.
+    let boundary = format!("dc-signed-{}", create_id());
+
+    let mut message = Vec::new();
+    message.extend(
+        format!(
+            "Content-Type: multipart/signed; micalg=\"{micalg}\";\r\n\
+             \tprotocol=\"application/pgp-signature\";\r\n\
+             \tboundary=\"{boundary}\"\r\n\
+             \r\n\
+             --{boundary}\r\n"
+        )
+        .as_bytes(),
+    );
+    message.extend(signed_part);
+    message.extend(
+        format!(
+            "\r\n\
+             --{boundary}\r\n\
+             Content-Type: application/pgp-signature; name=\"signature.asc\"\r\n\
+             Content-Description: OpenPGP digital signature\r\n\
+             Content-Disposition: attachment; filename=\"signature.asc\"\r\n\
+             \r\n"
+        )
+        .as_bytes(),
+    );
+    message.extend(
+        signature
+            .replace("\r\n", "\n")
+            .replace('\n', "\r\n")
+            .as_bytes(),
+    );
+    if !message.ends_with(b"\r\n") {
+        message.extend(b"\r\n");
+    }
+    message.extend(format!("--{boundary}--\r\n").as_bytes());
+    Ok(message)
 }
 
 /// Renders queued mail with the current sending address.
@@ -1160,6 +1282,33 @@ impl MimeFactory {
             }
         }
 
+        match self
+            .msg
+            .param
+            .get_int(Param::PaymentInfo)
+            .unwrap_or_default()
+        {
+            0 => {}
+            crate::identity_proof::PARAM_VALUE => {
+                // The receiver hides the message and checks the proof,
+                // see `crate::identity_proof`.
+                anyhow::ensure!(self.will_be_encrypted(), "Identity proof must be encrypted");
+                headers.push((
+                    "Chat-Identity-Proof",
+                    mail_builder::headers::raw::Raw::new("1").into(),
+                ));
+            }
+            _ => {
+                // The receiver hides the message and passes it to the UI,
+                // see `crate::payment_info`.
+                anyhow::ensure!(self.will_be_encrypted(), "Payment info must be encrypted");
+                headers.push((
+                    "Chat-Payment-Info",
+                    mail_builder::headers::raw::Raw::new("1").into(),
+                ));
+            }
+        }
+
         if let Some(original_rfc724_mid) = self.msg.param.get(Param::TextEditFor) {
             headers.push((
                 "Chat-Edit",
@@ -1301,6 +1450,12 @@ impl MimeFactory {
         // leaking information about the tokens.
         let should_compress = !is_securejoin_message;
 
+        // Encrypted messages are always signed.
+        // Unencrypted messages are signed if the user wants so; except for SecureJoin messages
+        // that are processed by relays and must keep their well-known structure.
+        let should_sign = is_encrypted
+            || (!is_securejoin_message && context.get_config_bool(Config::SignUnencrypted).await?);
+
         if let Encryption::Asymmetric {
             ref encryption_pubkeys,
         } = self.encryption
@@ -1402,7 +1557,14 @@ impl MimeFactory {
                 message
             };
 
-            add_headers_to_part(message, headers)
+            let message = add_headers_to_part(message, headers);
+            if should_sign {
+                // The headers are part of the signed data
+                // and copied to the outer message when it is sent.
+                mark_headers_as_protected(message, "clear")
+            } else {
+                message
+            }
         };
         let raw_message = part_to_bytes(message);
         let recipients = self.recipients();
@@ -1413,7 +1575,7 @@ impl MimeFactory {
             display_name,
             encryption: self.encryption.into_queued_encryption(),
             should_attach_pubkey,
-            should_sign: true,
+            should_sign,
             should_compress,
             recipients,
             sent_to: Vec::new(),
@@ -1591,6 +1753,7 @@ impl MimeFactory {
                 SystemMessage::CallEnded => {}
                 SystemMessage::MessagePinned => {}
                 SystemMessage::MessageUnpinned => {}
+                SystemMessage::PaymentNotice => {}
             }
 
             if command == SystemMessage::GroupDescriptionChanged
@@ -1847,7 +2010,12 @@ impl MimeFactory {
 
         let is_reaction = msg.param.get_int(Param::Reaction).unwrap_or_default() != 0;
 
-        let footer = if is_reaction { "" } else { &self.selfstatus };
+        let is_payment_info = msg.param.get_int(Param::PaymentInfo).unwrap_or_default() != 0;
+        let footer = if is_reaction || is_payment_info {
+            ""
+        } else {
+            &self.selfstatus
+        };
 
         let message_text = if self.pre_message_mode == PreMessageMode::Post {
             "".to_string()
@@ -2042,16 +2210,27 @@ fn add_headers_to_encrypted_part(
     protected_headers: Vec<(&'static str, HeaderType<'static>)>,
 ) -> MimePart<'static> {
     // Store protected headers in the inner message.
-    let mut message = add_headers_to_part(message, protected_headers);
+    let message = add_headers_to_part(message, protected_headers);
 
     // Set the appropriate Content-Type for the inner message
+    mark_headers_as_protected(message, "cipher")
+}
+
+/// Marks the headers of the part as protected headers in its Content-Type,
+/// see <https://www.rfc-editor.org/rfc/rfc9788.html>.
+///
+/// `hp` is "cipher" for encrypted and "clear" for signed-only messages.
+fn mark_headers_as_protected(
+    mut message: MimePart<'static>,
+    hp: &'static str,
+) -> MimePart<'static> {
     for (h, v) in &mut message.headers {
         if h == "Content-Type"
             && let mail_builder::headers::HeaderType::ContentType(ct) = v
         {
             let mut ct_new = ct.clone();
             ct_new = ct_new.attribute("protected-headers", "v1");
-            ct_new = ct_new.attribute("hp", "cipher");
+            ct_new = ct_new.attribute("hp", hp);
             *ct = ct_new;
             break;
         }

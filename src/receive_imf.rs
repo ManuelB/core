@@ -1001,6 +1001,26 @@ UPDATE msgs SET state=? WHERE
             .await?;
     } else if received_msg.hidden {
         // No need to emit an event about the changed message
+        if mime_parser.is_identity_proof && mime_parser.was_encrypted() && !chat_id.is_trash() {
+            // Also for own messages: this is how other devices of the user get the proof.
+            for msg_id in &received_msg.msg_ids {
+                crate::identity_proof::receive_or_log(context, *msg_id).await;
+            }
+        }
+        if mime_parser.is_payment_info
+            && mime_parser.incoming
+            && mime_parser.was_encrypted()
+            && !chat_id.is_trash()
+        {
+            // Unencrypted payment info stays hidden and unprocessed:
+            // it cannot be told who sent it.
+            for msg_id in &received_msg.msg_ids {
+                context.emit_event(EventType::IncomingPaymentInfo {
+                    chat_id,
+                    msg_id: *msg_id,
+                });
+            }
+        }
     } else if !chat_id.is_trash() {
         let fresh = received_msg.state == MessageState::InFresh
             && mime_parser.is_system_message != SystemMessage::CallAccepted
@@ -2114,10 +2134,13 @@ async fn add_parts(
         }
     }
 
-    let hidden = mime_parser.parts.iter().all(|part| part.is_reaction);
+    let hidden = mime_parser.is_payment_info
+        || mime_parser.is_identity_proof
+        || mime_parser.parts.iter().all(|part| part.is_reaction);
     let mut parts = mime_parser.parts.iter().peekable();
     while let Some(part) = parts.next() {
-        let hidden = part.is_reaction;
+        let hidden =
+            part.is_reaction || mime_parser.is_payment_info || mime_parser.is_identity_proof;
         // A reaction summary of a broadcast channel (`Chat-Broadcast-States:`) is sent as an empty
         // reaction to the latest channel message, but it is not a reaction of the sender.
         // Applying it would remove the owner's own reaction and, on another device of the owner,
@@ -2238,7 +2261,12 @@ INSERT INTO msgs
                     } else {
                         state
                     },
-                    if trash || hidden { "" } else { msg },
+                    // The text of payment info is kept, the UI processes it.
+                    if trash || (hidden && !mime_parser.is_payment_info) {
+                        ""
+                    } else {
+                        msg
+                    },
                     if trash || hidden {
                         None
                     } else {

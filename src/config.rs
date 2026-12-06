@@ -402,6 +402,14 @@ pub enum Config {
     #[strum(props(default = "1"))]
     SyncMsgs,
 
+    /// Sign unencrypted outgoing messages with the own OpenPGP key
+    /// by sending them as "multipart/signed" (PGP/MIME, RFC 3156).
+    ///
+    /// Classic email clients supporting OpenPGP can then verify
+    /// that the message really comes from the owner of the key and was not modified.
+    #[strum(props(default = "1"))]
+    SignUnencrypted,
+
     /// Last message processed by the bot.
     LastMsgId,
 
@@ -651,6 +659,7 @@ impl Context {
             | Config::Configured
             | Config::Bot
             | Config::SyncMsgs
+            | Config::SignUnencrypted
             | Config::DisableIdle => {
                 ensure!(
                     matches!(value, None | Some("0") | Some("1")),

@@ -65,6 +65,18 @@ pub enum HeaderDef {
     ChatGroupDescriptionTimestamp,
     ChatGroupAvatar,
     ChatUserAvatar,
+
+    /// Certifications of the sender's key by third parties,
+    /// see [`crate::key_certification`].
+    ChatKeyCertification,
+
+    /// Marks a hidden message exchanging payment data,
+    /// see [`crate::payment_info`].
+    ChatPaymentInfo,
+
+    /// Marks a hidden message with a proof of identity for the key of the sender,
+    /// see [`crate::identity_proof`].
+    ChatIdentityProof,
     ChatVoiceMessage,
     ChatGroupMemberRemoved,
     ChatGroupMemberRemovedFpr,

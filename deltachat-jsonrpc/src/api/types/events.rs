@@ -156,6 +156,17 @@ pub enum EventType {
         msg_id: u32,
     },
 
+    /// A hidden message exchanging payment data was received
+    /// end-to-end encrypted and signed.
+    #[serde(rename_all = "camelCase")]
+    IncomingPaymentInfo {
+        /// ID of the chat where the message is assigned.
+        chat_id: u32,
+
+        /// ID of the hidden message.
+        msg_id: u32,
+    },
+
     /// Downloading a bunch of messages just finished. This is an
     /// event to allow the UI to only show one notification per message bunch,
     /// instead of cluttering the user with many notifications.
@@ -549,6 +560,10 @@ impl From<CoreEventType> for EventType {
                 href,
             },
             CoreEventType::IncomingMsg { chat_id, msg_id } => IncomingMsg {
+                chat_id: chat_id.to_u32(),
+                msg_id: msg_id.to_u32(),
+            },
+            CoreEventType::IncomingPaymentInfo { chat_id, msg_id } => IncomingPaymentInfo {
                 chat_id: chat_id.to_u32(),
                 msg_id: msg_id.to_u32(),
             },

@@ -52,6 +52,7 @@ use types::contact::{ContactObject, VcardContact};
 use types::events::Event;
 use types::http::HttpResponse;
 use types::message::{MessageData, MessageObject, MessageReadReceipt};
+use types::passport::JsonrpcPassportAttestation;
 use types::reactions::JsonrpcReactions;
 use types::webxdc::WebxdcMessageInfo;
 
@@ -2468,6 +2469,140 @@ impl CommandApi {
 
         let message_id = deltachat::chat::send_msg(&ctx, ChatId::new(chat_id), &mut msg).await?;
         Ok(message_id.to_u32())
+    }
+
+    /// Prepares the own OpenPGP key for being certified, e.g. by Governikus:
+    /// makes sure the key has the User ID `Name <addr>` with the display name
+    /// and the primary address of the profile and expires 5 years from now.
+    ///
+    /// Returns the User ID and the timestamp of the expiration as strings.
+    /// Fails if no name is set for the profile.
+    async fn prepare_self_key_for_certification(&self, account_id: u32) -> Result<Vec<String>> {
+        let ctx = self.get_context(account_id).await?;
+        let key = deltachat::key_certification::prepare_self_key_for_certification(&ctx).await?;
+        Ok(vec![key.user_id, key.expires.to_string()])
+    }
+
+    /// Creates a zero-knowledge proof that the own OpenPGP key belongs to the holder
+    /// of a Virginia driver's license or ID card and sends it to the contacts.
+    ///
+    /// `barcode` is the text of the PDF417 barcode on the back of the card;
+    /// it is not stored and not sent, the proof discloses name and expiration date only.
+    /// Takes some seconds.
+    ///
+    /// Returns issuer, family name, given name and expiration date (`YYYYMMDD`).
+    async fn create_identity_proof(&self, account_id: u32, barcode: String) -> Result<Vec<String>> {
+        let ctx = self.get_context(account_id).await?;
+        let proof =
+            deltachat::identity_proof::create_identity_proof(&ctx, barcode.as_bytes()).await?;
+        Ok(proof.into_strings())
+    }
+
+    /// Returns the valid proof of identity for the key of the contact, if any:
+    /// issuer, family name, given name and expiration date (`YYYYMMDD`).
+    ///
+    /// The name is the one on the ID card, it is not compared with the name of the contact.
+    async fn get_identity_proof(
+        &self,
+        account_id: u32,
+        contact_id: u32,
+    ) -> Result<Option<Vec<String>>> {
+        let ctx = self.get_context(account_id).await?;
+        let proof =
+            deltachat::identity_proof::get_identity_proof(&ctx, ContactId::new(contact_id)).await?;
+        Ok(proof.map(|proof| proof.into_strings()))
+    }
+
+    /// Certifies the own OpenPGP key by an electronic passport.
+    ///
+    /// `dg1` and `sod` are the files EF.DG1 (machine readable zone) and EF.SOD
+    /// (document security object) as read from the chip of the passport, base64-encoded.
+    /// A zero-knowledge proof is created that discloses only the name, the issuing state
+    /// and the month of expiry; this takes some seconds.
+    /// The files are not stored. A previous attestation is replaced.
+    async fn certify_key_by_passport(
+        &self,
+        account_id: u32,
+        dg1: String,
+        sod: String,
+    ) -> Result<JsonrpcPassportAttestation> {
+        use base64::{Engine as _, engine::general_purpose};
+        let ctx = self.get_context(account_id).await?;
+        let dg1 = general_purpose::STANDARD.decode(dg1.trim())?;
+        let sod = general_purpose::STANDARD.decode(sod.trim())?;
+        Ok(deltachat::passport::certify_self_key(&ctx, dg1, sod)
+            .await?
+            .into())
+    }
+
+    /// Returns what the passport certifying the OpenPGP key of the contact tells,
+    /// `None` if the key is not certified by a passport or the passport is expired.
+    ///
+    /// Use `DC_CONTACT_ID_SELF` for the own key.
+    async fn get_passport_attestation(
+        &self,
+        account_id: u32,
+        contact_id: u32,
+    ) -> Result<Option<JsonrpcPassportAttestation>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(
+            deltachat::passport::get_attestation(&ctx, ContactId::new(contact_id))
+                .await?
+                .map(|attestation| attestation.into()),
+        )
+    }
+
+    /// Sends the passport attestation of the own key to the 1:1 chat as a hidden message.
+    ///
+    /// Fails if the own key is not certified by a passport
+    /// or the chat is not end-to-end encrypted.
+    async fn send_passport_attestation(&self, account_id: u32, chat_id: u32) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let msg_id = deltachat::passport::send_self_attestation(&ctx, ChatId::new(chat_id)).await?;
+        Ok(msg_id.to_u32())
+    }
+
+    /// Removes the passport attestation of the own key.
+    ///
+    /// Contacts who received it keep it.
+    async fn remove_passport_attestation(&self, account_id: u32) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        deltachat::passport::remove_self_attestation(&ctx).await
+    }
+
+    /// Sends `text` as a hidden message exchanging payment data to the 1:1 chat.
+    ///
+    /// The message is sent end-to-end encrypted and signed only;
+    /// the receiver gets an `IncomingPaymentInfo` event instead of a visible message.
+    async fn send_payment_info(&self, account_id: u32, chat_id: u32, text: String) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let msg_id =
+            deltachat::payment_info::send_payment_info(&ctx, ChatId::new(chat_id), &text).await?;
+        Ok(msg_id.to_u32())
+    }
+
+    /// Adds a local notice about the exchange of payment data to the chat.
+    ///
+    /// The notice is an info message of the type `PaymentNotice` and is not sent to anyone.
+    async fn add_payment_notice(&self, account_id: u32, chat_id: u32, text: String) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let msg_id =
+            deltachat::payment_info::add_payment_notice(&ctx, ChatId::new(chat_id), &text).await?;
+        Ok(msg_id.to_u32())
+    }
+
+    /// Returns the upper-case hex fingerprint of the OpenPGP key of the contact,
+    /// `None` if the contact has no key.
+    ///
+    /// For `DC_CONTACT_ID_SELF`, the fingerprint of the own key is returned
+    /// if there is one; no key is generated.
+    async fn get_contact_key_fingerprint(
+        &self,
+        account_id: u32,
+        contact_id: u32,
+    ) -> Result<Option<String>> {
+        let ctx = self.get_context(account_id).await?;
+        deltachat::payment_info::get_key_fingerprint(&ctx, ContactId::new(contact_id)).await
     }
 
     /// Sends a reaction to message.

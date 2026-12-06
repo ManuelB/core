@@ -77,6 +77,13 @@ pub enum Param {
     /// For Messages: Render message as a RFC 9078 reaction.
     Reaction = b'x',
 
+    /// For Messages: the message exchanges payment data and is hidden,
+    /// see [`crate::payment_info`].
+    ///
+    /// The value 2 marks a hidden message with a proof of identity instead,
+    /// see [`crate::identity_proof`].
+    PaymentInfo = b'Z',
+
     /// For Messages: Additional reactions that go to the `Chat-Broadcast-States:` header
     BroadcastReactions = b'X',
 
@@ -527,8 +534,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_params_unknown_key() -> Result<()> {
-        // 'Z' is used as a key that is known to be unused; these keys should be ignored silently by definition.
-        let p = Params::from_str("w=12\nZ=13\nh=14")?;
+        // '!' is used as a key that is known to be unused; these keys should be ignored silently by definition.
+        // All letters and digits are taken, 'Z' is `Param::PaymentInfo`.
+        let p = Params::from_str("w=12\n!=13\nh=14")?;
         assert_eq!(p.len(), 2);
         assert_eq!(p.get(Param::Width), Some("12"));
         assert_eq!(p.get(Param::Height), Some("14"));

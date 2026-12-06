@@ -67,7 +67,10 @@ pub(crate) struct QueuedMail {
     /// If true, OpenPGP compression may be used.
     pub(crate) should_compress: bool,
 
-    /// If true, encrypted message should be signed.
+    /// If true, the message should be signed.
+    ///
+    /// Encrypted messages are signed inside the encryption,
+    /// unencrypted messages are sent as "multipart/signed".
     pub(crate) should_sign: bool,
 
     /// Recipient addresses.
