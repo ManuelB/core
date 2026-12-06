@@ -2638,6 +2638,11 @@ pub async fn send_msg(context: &Context, chat_id: ChatId, msg: &mut Message) -> 
         }
 
         context.scheduler.interrupt_smtp().await;
+
+        if !msg.hidden && !msg.is_system_message() {
+            // Contacts get the proof of identity for the own key with the first message.
+            crate::identity_proof::send_to_chat_or_log(context, msg.chat_id).await;
+        }
     }
 
     Ok(msg.id)
@@ -2768,6 +2773,8 @@ async fn render_mime_message_and_pre_message(
 ) -> Result<(Option<ToBeQueuedMail>, ToBeQueuedMail)> {
     let needs_pre_message = msg.viewtype.has_file()
         && mimefactory.will_be_encrypted() // unencrypted is likely email, we don't want to spam by sending multiple messages
+        // Nobody would ask for downloading the post-message of a hidden identity proof.
+        && msg.param.get_int(Param::PaymentInfo) != Some(crate::identity_proof::PARAM_VALUE)
         && msg
             .get_filebytes(context)
             .await?

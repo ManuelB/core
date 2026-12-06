@@ -71,6 +71,7 @@ mod decrypt;
 pub mod download;
 mod e2ee;
 pub mod ephemeral;
+pub mod identity_proof;
 mod imap;
 pub mod imex;
 pub mod key;

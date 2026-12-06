@@ -1282,20 +1282,31 @@ impl MimeFactory {
             }
         }
 
-        if self
+        match self
             .msg
             .param
             .get_int(Param::PaymentInfo)
             .unwrap_or_default()
-            != 0
         {
-            // The receiver hides the message and passes it to the UI,
-            // see `crate::payment_info`.
-            anyhow::ensure!(self.will_be_encrypted(), "Payment info must be encrypted");
-            headers.push((
-                "Chat-Payment-Info",
-                mail_builder::headers::raw::Raw::new("1").into(),
-            ));
+            0 => {}
+            crate::identity_proof::PARAM_VALUE => {
+                // The receiver hides the message and checks the proof,
+                // see `crate::identity_proof`.
+                anyhow::ensure!(self.will_be_encrypted(), "Identity proof must be encrypted");
+                headers.push((
+                    "Chat-Identity-Proof",
+                    mail_builder::headers::raw::Raw::new("1").into(),
+                ));
+            }
+            _ => {
+                // The receiver hides the message and passes it to the UI,
+                // see `crate::payment_info`.
+                anyhow::ensure!(self.will_be_encrypted(), "Payment info must be encrypted");
+                headers.push((
+                    "Chat-Payment-Info",
+                    mail_builder::headers::raw::Raw::new("1").into(),
+                ));
+            }
         }
 
         if let Some(original_rfc724_mid) = self.msg.param.get(Param::TextEditFor) {

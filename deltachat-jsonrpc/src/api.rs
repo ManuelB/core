@@ -2482,6 +2482,36 @@ impl CommandApi {
         Ok(vec![key.user_id, key.expires.to_string()])
     }
 
+    /// Creates a zero-knowledge proof that the own OpenPGP key belongs to the holder
+    /// of a Virginia driver's license or ID card and sends it to the contacts.
+    ///
+    /// `barcode` is the text of the PDF417 barcode on the back of the card;
+    /// it is not stored and not sent, the proof discloses name and expiration date only.
+    /// Takes some seconds.
+    ///
+    /// Returns issuer, family name, given name and expiration date (`YYYYMMDD`).
+    async fn create_identity_proof(&self, account_id: u32, barcode: String) -> Result<Vec<String>> {
+        let ctx = self.get_context(account_id).await?;
+        let proof =
+            deltachat::identity_proof::create_identity_proof(&ctx, barcode.as_bytes()).await?;
+        Ok(proof.into_strings())
+    }
+
+    /// Returns the valid proof of identity for the key of the contact, if any:
+    /// issuer, family name, given name and expiration date (`YYYYMMDD`).
+    ///
+    /// The name is the one on the ID card, it is not compared with the name of the contact.
+    async fn get_identity_proof(
+        &self,
+        account_id: u32,
+        contact_id: u32,
+    ) -> Result<Option<Vec<String>>> {
+        let ctx = self.get_context(account_id).await?;
+        let proof =
+            deltachat::identity_proof::get_identity_proof(&ctx, ContactId::new(contact_id)).await?;
+        Ok(proof.map(|proof| proof.into_strings()))
+    }
+
     /// Sends `text` as a hidden message exchanging payment data to the 1:1 chat.
     ///
     /// The message is sent end-to-end encrypted and signed only;

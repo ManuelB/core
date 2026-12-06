@@ -79,6 +79,9 @@ pub enum Param {
 
     /// For Messages: the message exchanges payment data and is hidden,
     /// see [`crate::payment_info`].
+    ///
+    /// The value 2 marks a hidden message with a proof of identity instead,
+    /// see [`crate::identity_proof`].
     PaymentInfo = b'Z',
 
     /// For Messages: Additional reactions that go to the `Chat-Broadcast-States:` header

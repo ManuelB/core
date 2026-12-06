@@ -72,6 +72,10 @@ pub(crate) struct MimeMessage {
     /// Whether the message exchanges payment data and is therefore hidden,
     /// see [`crate::payment_info`].
     pub(crate) is_payment_info: bool,
+
+    /// Whether the message carries a proof of identity and is therefore hidden,
+    /// see [`crate::identity_proof`].
+    pub(crate) is_identity_proof: bool,
     /// The List-Post address is only set for mailing lists. Users can send
     /// messages to this address to post them to the list.
     pub list_post: Option<String>,
@@ -653,6 +657,7 @@ impl MimeMessage {
             mdn_reports: Vec::new(),
             is_system_message: SystemMessage::Unknown,
             is_payment_info: false,
+            is_identity_proof: false,
             location_kml: None,
             message_kml: None,
             sync_items: None,
@@ -888,6 +893,7 @@ impl MimeMessage {
 
     async fn parse_headers(&mut self, context: &Context) -> Result<()> {
         self.is_payment_info = self.get_header(HeaderDef::ChatPaymentInfo).is_some();
+        self.is_identity_proof = self.get_header(HeaderDef::ChatIdentityProof).is_some();
 
         if let Some(value) = self.get_header(HeaderDef::ChatKeyCertification)
             && let Err(err) =

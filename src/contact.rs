@@ -1539,8 +1539,18 @@ WHERE addr=?
     /// e.g. [`crate::key_certification::CERTIFIER_GOVERNIKUS`].
     ///
     /// For address-contacts, certified keys for the address of the contact count.
+    ///
+    /// [`crate::identity_proof::CERTIFIER_US_VA_LICENSE`] is reported
+    /// if there is a valid proof of identity for the key.
     pub async fn get_key_certifiers(&self, context: &Context) -> Result<Vec<&'static str>> {
-        crate::key_certification::get_key_certifiers(context, self).await
+        let mut certifiers = crate::key_certification::get_key_certifiers(context, self).await?;
+        if crate::identity_proof::get_identity_proof(context, self.id)
+            .await?
+            .is_some()
+        {
+            certifiers.push(crate::identity_proof::CERTIFIER_US_VA_LICENSE);
+        }
+        Ok(certifiers)
     }
 
     /// Returns OpenPGP fingerprint of a contact.
