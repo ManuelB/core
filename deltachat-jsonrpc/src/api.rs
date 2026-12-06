@@ -52,6 +52,7 @@ use types::contact::{ContactObject, VcardContact};
 use types::events::Event;
 use types::http::HttpResponse;
 use types::message::{MessageData, MessageObject, MessageReadReceipt};
+use types::passport::JsonrpcPassportAttestation;
 use types::reactions::JsonrpcReactions;
 use types::webxdc::WebxdcMessageInfo;
 
@@ -2480,6 +2481,63 @@ impl CommandApi {
         let ctx = self.get_context(account_id).await?;
         let key = deltachat::key_certification::prepare_self_key_for_certification(&ctx).await?;
         Ok(vec![key.user_id, key.expires.to_string()])
+    }
+
+    /// Certifies the own OpenPGP key by an electronic passport.
+    ///
+    /// `dg1` and `sod` are the files EF.DG1 (machine readable zone) and EF.SOD
+    /// (document security object) as read from the chip of the passport, base64-encoded.
+    /// A zero-knowledge proof is created that discloses only the name, the issuing state
+    /// and the month of expiry; this takes some seconds.
+    /// The files are not stored. A previous attestation is replaced.
+    async fn certify_key_by_passport(
+        &self,
+        account_id: u32,
+        dg1: String,
+        sod: String,
+    ) -> Result<JsonrpcPassportAttestation> {
+        use base64::{Engine as _, engine::general_purpose};
+        let ctx = self.get_context(account_id).await?;
+        let dg1 = general_purpose::STANDARD.decode(dg1.trim())?;
+        let sod = general_purpose::STANDARD.decode(sod.trim())?;
+        Ok(deltachat::passport::certify_self_key(&ctx, dg1, sod)
+            .await?
+            .into())
+    }
+
+    /// Returns what the passport certifying the OpenPGP key of the contact tells,
+    /// `None` if the key is not certified by a passport or the passport is expired.
+    ///
+    /// Use `DC_CONTACT_ID_SELF` for the own key.
+    async fn get_passport_attestation(
+        &self,
+        account_id: u32,
+        contact_id: u32,
+    ) -> Result<Option<JsonrpcPassportAttestation>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(
+            deltachat::passport::get_attestation(&ctx, ContactId::new(contact_id))
+                .await?
+                .map(|attestation| attestation.into()),
+        )
+    }
+
+    /// Sends the passport attestation of the own key to the 1:1 chat as a hidden message.
+    ///
+    /// Fails if the own key is not certified by a passport
+    /// or the chat is not end-to-end encrypted.
+    async fn send_passport_attestation(&self, account_id: u32, chat_id: u32) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let msg_id = deltachat::passport::send_self_attestation(&ctx, ChatId::new(chat_id)).await?;
+        Ok(msg_id.to_u32())
+    }
+
+    /// Removes the passport attestation of the own key.
+    ///
+    /// Contacts who received it keep it.
+    async fn remove_passport_attestation(&self, account_id: u32) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        deltachat::passport::remove_self_attestation(&ctx).await
     }
 
     /// Sends `text` as a hidden message exchanging payment data to the 1:1 chat.
