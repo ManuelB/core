@@ -2772,6 +2772,9 @@ async fn render_mime_message_and_pre_message(
     bcc_self: bool,
 ) -> Result<(Option<ToBeQueuedMail>, ToBeQueuedMail)> {
     let needs_pre_message = msg.viewtype.has_file()
+        // Hidden messages exchanging data between UIs are processed as a whole,
+        // e.g. passport attestations, see `crate::passport`.
+        && msg.param.get_int(Param::PaymentInfo).unwrap_or_default() == 0
         && mimefactory.will_be_encrypted() // unencrypted is likely email, we don't want to spam by sending multiple messages
         // Nobody would ask for downloading the post-message of a hidden identity proof.
         && msg.param.get_int(Param::PaymentInfo) != Some(crate::identity_proof::PARAM_VALUE)

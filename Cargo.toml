@@ -122,6 +122,15 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.p3-util]
 opt-level = 3
+# The same holds for passport attestations, see `src/passport.rs`.
+[profile.release.package.passport-stark]
+opt-level = 3
+[profile.dev.package.passport-stark]
+opt-level = 3
+[profile.release.package.p3-koala-bear]
+opt-level = 3
+[profile.dev.package.p3-koala-bear]
+opt-level = 3
 [profile.release.package.num-bigint]
 opt-level = 3
 
@@ -181,6 +190,9 @@ serde_json = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 sha-1 = "0.10"
 sha2 = "0.10"
+passport-stark = { path = "./passport-stark" }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+rsa = { version = "0.9", default-features = false, features = ["std"] }
 shadowsocks = { version = "1.23.1", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
 smallvec = "1.15.1"
 strum = "0.28"
@@ -226,6 +238,7 @@ members = [
   "deltachat-time",
   "format-flowed",
   "deltachat-contact-tools",
+  "passport-stark",
   "fuzz",
 ]
 

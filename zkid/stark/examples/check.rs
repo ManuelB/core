@@ -18,7 +18,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("proof created in {:?}, {} bytes", start.elapsed(), proof.len());
+    println!(
+        "proof created in {:?}, {} bytes",
+        start.elapsed(),
+        proof.len()
+    );
 
     let start = Instant::now();
     match zkid_stark::verify(&proof) {

@@ -1517,6 +1517,13 @@ impl MimeMessage {
         if !is_pgp_keys {
             // Certified keys are also sent with other types, e.g. as encrypted attachments.
             crate::key_certification::save_certifications_from_data(context, decoded_data).await;
+            // Keys can also be certified by a passport of the sender.
+            crate::passport::save_attestation_from_attachment(
+                context,
+                decoded_data,
+                self.signature.as_ref().map(|(fingerprint, _)| fingerprint),
+            )
+            .await;
         }
         if is_pgp_keys && Self::try_set_peer_key_from_file_part(context, decoded_data).await? {
             return Ok(());

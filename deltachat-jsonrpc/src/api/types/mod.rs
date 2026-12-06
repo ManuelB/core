@@ -9,6 +9,7 @@ pub mod http;
 pub mod location;
 pub mod login_param;
 pub mod message;
+pub mod passport;
 pub mod qr;
 pub mod reactions;
 pub mod webxdc;

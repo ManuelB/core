@@ -875,11 +875,20 @@ pub(crate) async fn get_key_certifiers(
     }
 
     // Report certifiers that are still trusted only, in a stable order.
-    Ok(TRUSTED_CERTIFIERS
+    let mut result: Vec<&'static str> = TRUSTED_CERTIFIERS
         .iter()
         .map(|certifier| certifier.id)
         .filter(|id| certifiers.iter().any(|certifier| certifier == id))
-        .collect())
+        .collect();
+
+    // Keys can also be certified by a passport, see `crate::passport`.
+    if crate::passport::get_attestation(context, contact.id)
+        .await?
+        .is_some()
+    {
+        result.push(crate::passport::CERTIFIER_PASSPORT);
+    }
+    Ok(result)
 }
 
 /// Imports the certifications of an own or received public key, logging errors only.

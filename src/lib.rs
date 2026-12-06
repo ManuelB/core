@@ -83,6 +83,7 @@ pub mod message;
 mod mimefactory;
 pub mod mimeparser;
 mod param;
+pub mod passport;
 pub mod payment_info;
 #[cfg(not(feature = "internals"))]
 mod pgp;

@@ -1389,9 +1389,11 @@ dependencies = [
  "num-traits",
  "num_cpus",
  "parking_lot",
+ "passport-stark",
  "percent-encoding",
  "pgp",
  "pin-project",
+ "postcard",
  "pretty_assertions",
  "proptest",
  "qrcodegen",
@@ -1400,6 +1402,7 @@ dependencies = [
  "rand 0.9.4",
  "ratelimit",
  "regex",
+ "rsa",
  "rusqlite",
  "sanitize-filename",
  "serde",
@@ -4264,6 +4267,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "p3-koala-bear"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3e053df3a9e96ccdf9fd25b90e6109b1e08c6f61f285c6b2f360d7099806785"
+dependencies = [
+ "p3-field",
+ "p3-mds",
+ "p3-monty-31",
+ "p3-poseidon1",
+ "p3-poseidon2",
+ "p3-symmetric",
+ "rand 0.10.2",
+]
+
+[[package]]
 name = "p3-matrix"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4489,6 +4507,29 @@ dependencies = [
  "redox_syscall 0.5.12",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "passport-stark"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "p3-air",
+ "p3-challenger",
+ "p3-commit",
+ "p3-dft",
+ "p3-field",
+ "p3-fri",
+ "p3-keccak",
+ "p3-koala-bear",
+ "p3-matrix",
+ "p3-merkle-tree",
+ "p3-symmetric",
+ "p3-uni-stark",
+ "postcard",
+ "rand 0.10.2",
+ "sha2",
 ]
 
 [[package]]
