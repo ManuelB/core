@@ -73,6 +73,10 @@ pub(crate) struct MimeMessage {
     /// see [`crate::payment_info`].
     pub(crate) is_payment_info: bool,
 
+    /// Whether the message added a certification of a trusted certifier to the own key,
+    /// i.e. the certifier sent back the certified key with it.
+    pub(crate) certifies_self_key: bool,
+
     /// Whether the message carries a proof of identity and is therefore hidden,
     /// see [`crate::identity_proof`].
     pub(crate) is_identity_proof: bool,
@@ -658,6 +662,7 @@ impl MimeMessage {
             is_system_message: SystemMessage::Unknown,
             is_payment_info: false,
             is_identity_proof: false,
+            certifies_self_key: false,
             location_kml: None,
             message_kml: None,
             sync_items: None,
@@ -1399,11 +1404,12 @@ impl MimeMessage {
                         };
 
                         // Certifiers may send the certified key inline.
-                        crate::key_certification::save_certifications_from_data(
-                            context,
-                            decoded_data.as_bytes(),
-                        )
-                        .await;
+                        self.certifies_self_key |=
+                            crate::key_certification::save_certifications_from_data(
+                                context,
+                                decoded_data.as_bytes(),
+                            )
+                            .await;
 
                         let is_plaintext = mime_type == mime::TEXT_PLAIN;
                         let mut dehtml_failed = false;
@@ -1516,7 +1522,9 @@ impl MimeMessage {
             mime_type.type_() == mime::APPLICATION && mime_type.subtype().as_str() == "pgp-keys";
         if !is_pgp_keys {
             // Certified keys are also sent with other types, e.g. as encrypted attachments.
-            crate::key_certification::save_certifications_from_data(context, decoded_data).await;
+            self.certifies_self_key |=
+                crate::key_certification::save_certifications_from_data(context, decoded_data)
+                    .await;
             // Keys can also be certified by a passport of the sender.
             crate::passport::save_attestation_from_attachment(
                 context,
@@ -1525,7 +1533,11 @@ impl MimeMessage {
             )
             .await;
         }
-        if is_pgp_keys && Self::try_set_peer_key_from_file_part(context, decoded_data).await? {
+        if is_pgp_keys
+            && self
+                .try_set_peer_key_from_file_part(context, decoded_data)
+                .await?
+        {
             return Ok(());
         }
         let mut part = Part::default();
@@ -1628,6 +1640,7 @@ impl MimeMessage {
 
     /// Returns whether a key from the attachment was saved.
     async fn try_set_peer_key_from_file_part(
+        &mut self,
         context: &Context,
         decoded_data: &[u8],
     ) -> Result<bool> {
@@ -1649,7 +1662,8 @@ impl MimeMessage {
             Ok(key) => key,
         };
         // Keys exported by other OpenPGP implementations may be certified by third parties.
-        crate::key_certification::save_key_certifications_or_log(context, &key).await;
+        self.certifies_self_key |=
+            crate::key_certification::save_key_certifications_or_log(context, &key).await;
         let (key, _third_party) = crate::key_certification::split_third_party_certifications(key);
         if let Err(err) = import_public_key(context, &key).await {
             warn!(context, "Attached PGP key import failed: {err:#}.");

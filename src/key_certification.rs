@@ -27,7 +27,7 @@ use pgp::packet::{PublicKey, Signature, SignatureType};
 use pgp::types::{KeyDetails, SignedUser, Tag};
 
 use crate::config::Config;
-use crate::contact::{Contact, ContactId};
+use crate::contact::{Contact, ContactId, Origin};
 use crate::context::Context;
 use crate::events::EventType;
 use crate::headerdef::HeaderDef;
@@ -341,17 +341,23 @@ async fn ensure_table(context: &Context) -> Result<()> {
 /// The key must be given as it was received, i.e. before
 /// [`split_third_party_certifications`] is applied.
 /// It does not matter where the key comes from as certifications are self-authenticating.
+///
+/// Returns whether a certification was added to the own key.
 pub(crate) async fn save_key_certifications(
     context: &Context,
     key: &SignedPublicKey,
-) -> Result<()> {
+) -> Result<bool> {
     let certifications = certifications_of_public_key(key);
     if certifications.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    if let Err(err) = merge_certifications_into_self_key(context, key).await {
-        warn!(context, "Cannot add certifications to own key: {err:#}.");
-    }
+    let self_key_changed = match merge_certifications_into_self_key(context, key).await {
+        Ok(changed) => changed,
+        Err(err) => {
+            warn!(context, "Cannot add certifications to own key: {err:#}.");
+            false
+        }
+    };
     ensure_table(context).await?;
     let mut changed = false;
     for certification in certifications {
@@ -379,7 +385,7 @@ pub(crate) async fn save_key_certifications(
     if changed {
         context.emit_event(EventType::ContactsChanged(None));
     }
-    Ok(())
+    Ok(self_key_changed)
 }
 
 /// Adds the certifications of the given public key to the own key
@@ -755,9 +761,11 @@ async fn decrypt_openpgp_message(context: &Context, data: &[u8]) -> Result<Vec<u
 /// that is encrypted to the own key. This is how certifiers like Governikus
 /// send back the certified key.
 /// Errors are logged only: most data is not a key at all.
-pub(crate) async fn save_certifications_from_data(context: &Context, data: &[u8]) {
+///
+/// Returns whether a certification was added to the own key.
+pub(crate) async fn save_certifications_from_data(context: &Context, data: &[u8]) -> bool {
     if data.is_empty() || data.len() > MAX_SCANNED_LEN {
-        return;
+        return false;
     }
     // Cheap checks first, this is called for every text and attachment:
     // armored data is recognized by its header line,
@@ -768,7 +776,7 @@ pub(crate) async fn save_certifications_from_data(context: &Context, data: &[u8]
     let may_be_binary_key = matches!(data.first(), Some(0x98 | 0x99 | 0xc6));
     let may_be_binary_message = matches!(data.first(), Some(0x84 | 0x85 | 0xc1 | 0xca));
     if !(has_armored_key || has_armored_message || may_be_binary_key || may_be_binary_message) {
-        return;
+        return false;
     }
 
     let mut keys = if has_armored_key || may_be_binary_key {
@@ -790,9 +798,11 @@ pub(crate) async fn save_certifications_from_data(context: &Context, data: &[u8]
             }
         }
     }
+    let mut self_key_changed = false;
     for key in keys {
-        save_key_certifications_or_log(context, &key).await;
+        self_key_changed |= save_key_certifications_or_log(context, &key).await;
     }
+    self_key_changed
 }
 
 /// Returns whether `needle` occurs in `haystack`.
@@ -807,7 +817,8 @@ pub(crate) async fn save_certification_header(context: &Context, value: &str) ->
     anyhow::ensure!(value.len() <= MAX_HEADER_LEN, "Header is too long");
     let key =
         SignedPublicKey::from_base64(value).context("Cannot decode key certification header")?;
-    save_key_certifications(context, &key).await
+    save_key_certifications(context, &key).await?;
+    Ok(())
 }
 
 /// Returns the IDs of the trusted certifiers, e.g. [`CERTIFIER_GOVERNIKUS`],
@@ -932,7 +943,8 @@ pub(crate) async fn is_key_certified(context: &Context, fingerprint: &Fingerprin
 /// For encrypted messages, this is the signature the parser found.
 /// Unencrypted messages count as signed if they are `multipart/signed` (RFC 3156)
 /// and the detached signature is valid for a key that is known:
-/// the own key, a key the signature names as its issuer or a key of the sender.
+/// the own key, the key of a trusted certifier,
+/// a key the signature names as its issuer or a key of the sender.
 /// Keys from the Autocrypt header and attached keys of the message are known
 /// as the parser imports them.
 async fn valid_signers(
@@ -960,6 +972,10 @@ async fn valid_signers(
     };
 
     let mut keyring = crate::key::load_self_public_keyring(context).await?;
+    keyring.extend(TRUSTED_CERTIFIERS.iter().map(|certifier| {
+        let (key, _third_party) = split_third_party_certifications(certifier.key.clone());
+        key
+    }));
     let mut key_blobs: Vec<Vec<u8>> = Vec::new();
     for issuer in crate::pgp::detached_signature_issuers(&signature).unwrap_or_default() {
         key_blobs.extend(
@@ -1013,11 +1029,20 @@ async fn valid_signers(
 /// Such a transport accepts messages with a valid signature
 /// of a key that is certified by a trusted certifier or by a passport,
 /// so that the user knows who is talking to them.
-/// Messages signed by the own key are accepted as well,
-/// these are copies of messages sent by other devices of the user.
-/// SecureJoin messages are accepted: the first ones cannot be signed
-/// as the keys are not exchanged yet, and they are answered only
-/// if the sender knows a secret from an invitation of the user.
+/// There are exceptions, so that the transport stays usable:
+///
+/// - Messages signed by the own key are accepted,
+///   these are copies of messages sent by other devices of the user.
+/// - SecureJoin messages are accepted: the first ones cannot be signed
+///   as the keys are not exchanged yet, and they are answered only
+///   if the sender knows a secret from an invitation of the user.
+/// - Messages of trusted certifiers are accepted: messages signed by their key
+///   and messages that add a certification to the own key.
+///   The latter is how certifiers send back the certified key;
+///   as only a certification the own key does not have yet counts,
+///   attaching the public, certified key of the user does not open the transport.
+/// - Messages of contacts the user knows already are accepted, see [`is_known_sender`],
+///   so that the user can chat with people who do not have a certified key.
 pub(crate) async fn is_rejected_by_transport(
     context: &Context,
     transport_id: u32,
@@ -1054,21 +1079,101 @@ pub(crate) async fn is_rejected_by_transport(
         return Ok(false);
     }
 
+    if mime_parser.certifies_self_key {
+        return Ok(false);
+    }
+
     let self_fingerprint = crate::key::self_fingerprint_opt(context).await?;
     for signer in valid_signers(context, mime_parser, imf_raw).await? {
         if self_fingerprint.is_some_and(|fingerprint| fingerprint == signer.hex())
+            || TRUSTED_CERTIFIERS
+                .iter()
+                .any(|certifier| certifier.key.dc_fingerprint() == signer)
             || is_key_certified(context, &signer).await?
         {
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(!is_known_sender(context, mime_parser).await?)
+}
+
+/// Returns whether the sender of the message is a contact the user knows already:
+///
+/// - a contact the user wrote to, created a chat with, added manually
+///   or has in the address book,
+/// - a contact invited by a QR code or invite link, in either direction,
+/// - a member of a chat the user accepted, i.e. that is not a contact request.
+///
+/// For a message with a valid signature, this is the contact with the key that signed.
+/// For other messages, it is the contact with the address of the sender;
+/// note that the address of such a message is not authenticated.
+/// Blocked contacts are never known senders.
+async fn is_known_sender(context: &Context, mime_parser: &MimeMessage) -> Result<bool> {
+    let fingerprint = mime_parser
+        .signature
+        .as_ref()
+        .map(|(fingerprint, _)| fingerprint.hex())
+        .unwrap_or_default();
+    let contacts: Vec<(u32, Origin, bool)> = if fingerprint.is_empty() {
+        context
+            .sql
+            .query_map_vec(
+                "SELECT id, origin, blocked FROM contacts
+                 WHERE addr=? COLLATE NOCASE AND fingerprint='' AND id>?",
+                (&mime_parser.from.addr, ContactId::LAST_SPECIAL),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .await?
+    } else {
+        context
+            .sql
+            .query_map_vec(
+                "SELECT id, origin, blocked FROM contacts WHERE fingerprint=? AND id>?",
+                (&fingerprint, ContactId::LAST_SPECIAL),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .await?
+    };
+    for (contact_id, origin, blocked) in contacts {
+        if blocked {
+            continue;
+        }
+        if origin >= Origin::CreateChat {
+            return Ok(true);
+        }
+        let accepted_chats = context
+            .sql
+            .count(
+                "SELECT COUNT(*)
+                 FROM chats_contacts cc
+                 JOIN chats c ON c.id=cc.chat_id
+                 WHERE cc.contact_id=?
+                   AND cc.add_timestamp >= cc.remove_timestamp
+                   AND c.blocked=0
+                   AND c.id>?",
+                (contact_id, crate::chat::ChatId::LAST_SPECIAL),
+            )
+            .await?;
+        if accepted_chats > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Imports the certifications of an own or received public key, logging errors only.
-pub(crate) async fn save_key_certifications_or_log(context: &Context, key: &SignedPublicKey) {
-    if let Err(err) = save_key_certifications(context, key).await {
-        warn!(context, "Cannot save key certifications: {err:#}.");
+///
+/// Returns whether a certification was added to the own key.
+pub(crate) async fn save_key_certifications_or_log(
+    context: &Context,
+    key: &SignedPublicKey,
+) -> bool {
+    match save_key_certifications(context, key).await {
+        Ok(self_key_changed) => self_key_changed,
+        Err(err) => {
+            warn!(context, "Cannot save key certifications: {err:#}.");
+            false
+        }
     }
 }
 
@@ -1287,18 +1392,118 @@ mod tests {
             .query_get_value("SELECT MIN(id) FROM transports", ())
             .await?
             .unwrap();
-        let mail = mailparse::parse_mail(sent.payload().as_bytes())?;
+        receive_raw_by_transport(context, transport_id, sent.payload().as_bytes()).await
+    }
+
+    /// Returns whether the transport accepted the message.
+    async fn receive_raw_by_transport(
+        context: &TestContext,
+        transport_id: u32,
+        raw: &[u8],
+    ) -> Result<bool> {
+        let mail = mailparse::parse_mail(raw)?;
         let rfc724_mid = crate::imap::prefetch_get_message_id(&mail.headers).unwrap();
         let received = crate::receive_imf::receive_imf_inner(
             context,
             Some(transport_id),
             &rfc724_mid,
-            sent.payload().as_bytes(),
+            raw,
             false,
         )
         .await?
         .unwrap();
         Ok(!received.chat_id.is_trash())
+    }
+
+    /// Lets the transport of the profile accept certified messages only.
+    async fn accept_certified_only(context: &TestContext) -> Result<()> {
+        let addr = context.get_primary_self_addr().await?;
+        context
+            .set_config(Config::CertifiedOnlyTransports, Some(&addr))
+            .await?;
+        Ok(())
+    }
+
+    /// Tests that contacts the user knows already reach a transport
+    /// accepting certified messages only, although their keys are not certified.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_certified_only_transport_accepts_known_contacts() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = tcm.alice().await;
+        alice.allow_unencrypted().await?;
+        let fiona = tcm.fiona().await;
+        let bob = tcm.bob().await;
+        bob.allow_unencrypted().await?;
+
+        // Alice writes unencrypted, she is unknown at first: a contact request.
+        let alice_chat = alice.create_email_chat(&bob).await;
+        let sent = alice.send_text(alice_chat.id, "request").await;
+        let request = bob.recv_msg(&sent).await;
+        accept_certified_only(&bob).await?;
+        let sent = alice.send_text(alice_chat.id, "unknown 1").await;
+        assert!(!receive_by_transport(&bob, &sent).await?);
+
+        // Accepting the chat makes her a known contact.
+        request.chat_id.accept(&bob).await?;
+        let sent = alice.send_text(alice_chat.id, "known 1").await;
+        assert!(receive_by_transport(&bob, &sent).await?);
+
+        // Blocked contacts are not known.
+        Contact::block(&bob, request.from_id).await?;
+        let sent = alice.send_text(alice_chat.id, "blocked").await;
+        assert!(!receive_by_transport(&bob, &sent).await?);
+
+        // Fiona writes encrypted with a key that is not certified.
+        let fiona_chat = fiona.create_chat(&bob).await;
+        let sent = fiona.send_text(fiona_chat.id, "unknown 2").await;
+        assert!(!receive_by_transport(&bob, &sent).await?);
+
+        // Bob creates a chat with her, e.g. after scanning her QR code.
+        bob.create_chat(&fiona).await;
+        let sent = fiona.send_text(fiona_chat.id, "known 2").await;
+        assert!(receive_by_transport(&bob, &sent).await?);
+
+        // A known key-contact does not open the transport
+        // for unsigned messages claiming the same address.
+        let fiona_email_chat = fiona.create_email_chat(&bob).await;
+        fiona.allow_unencrypted().await?;
+        let sent = fiona.send_text(fiona_email_chat.id, "unsigned").await;
+        assert!(!receive_by_transport(&bob, &sent).await?);
+
+        Ok(())
+    }
+
+    /// Tests that the certifier reaches a transport accepting certified messages only
+    /// when sending back the certified key, and that the public, certified key
+    /// does not open the transport for others.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_certified_only_transport_accepts_certifier() -> Result<()> {
+        let carol = uncertified_carol().await;
+        accept_certified_only(&carol).await?;
+        let transport_id: u32 = carol
+            .sql
+            .query_get_value("SELECT MIN(id) FROM transports", ())
+            .await?
+            .unwrap();
+
+        // A mail of an unknown sender without anything of value is dropped.
+        let raw = mail_from_certifier("text/plain", "Nothing to see here.");
+        assert!(!receive_raw_by_transport(&carol, transport_id, raw.as_bytes()).await?);
+        assert!(self_certifiers(&carol).await.is_empty());
+
+        // The certifier sends back the certified key.
+        let raw = mail_from_certifier(
+            "application/pgp-keys",
+            include_str!("../test-data/key/carol-certified-public.asc"),
+        );
+        assert!(receive_raw_by_transport(&carol, transport_id, raw.as_bytes()).await?);
+        assert_eq!(self_certifiers(&carol).await, vec![CERTIFIER_TEST]);
+
+        // Anybody can get the certified key: sending it again does not count.
+        let raw = raw.replace("Message-ID: <certified-", "Message-ID: <replayed-");
+        assert!(!receive_raw_by_transport(&carol, transport_id, raw.as_bytes()).await?);
+
+        Ok(())
     }
 
     /// Tests that a transport accepting certified messages only
