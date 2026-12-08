@@ -1127,7 +1127,8 @@ impl Session {
                     context,
                     "Passing message UID {} to receive_imf().", request_uid
                 );
-                let res = receive_imf_inner(context, rfc724_mid, body, is_seen).await;
+                let res =
+                    receive_imf_inner(context, Some(transport_id), rfc724_mid, body, is_seen).await;
                 crate::sql::update_transport_last_rcvd_timestamp(context, transport_id)
                     .await
                     .context(format!(

@@ -26,12 +26,16 @@ use pgp::composed::{SignedKeyDetails, SignedPublicKey, SignedSecretKey};
 use pgp::packet::{PublicKey, Signature, SignatureType};
 use pgp::types::{KeyDetails, SignedUser, Tag};
 
+use crate::config::Config;
 use crate::contact::{Contact, ContactId};
 use crate::context::Context;
 use crate::events::EventType;
-use crate::key::DcKey;
+use crate::headerdef::HeaderDef;
+use crate::key::{DcKey, Fingerprint};
 use crate::log::warn;
+use crate::mimeparser::MimeMessage;
 use crate::tools::time;
+use deltachat_contact_tools::addr_cmp;
 
 /// Maximum accepted size of the `Chat-Key-Certification` header value.
 const MAX_HEADER_LEN: usize = 64 * 1024;
@@ -891,6 +895,176 @@ pub(crate) async fn get_key_certifiers(
     Ok(result)
 }
 
+/// Returns whether the key is certified by a trusted certifier or by a passport.
+pub(crate) async fn is_key_certified(context: &Context, fingerprint: &Fingerprint) -> Result<bool> {
+    let fingerprint = fingerprint.hex();
+    if context.sql.table_exists("key_certifications").await? {
+        let certifiers = context
+            .sql
+            .query_map_vec(
+                "SELECT DISTINCT certifier
+                 FROM key_certifications
+                 WHERE fingerprint=? AND (expires=0 OR expires>?)",
+                (&fingerprint, time()),
+                |row| {
+                    let certifier: String = row.get(0)?;
+                    Ok(certifier)
+                },
+            )
+            .await?;
+        // Certifiers that are not trusted any longer do not count.
+        if TRUSTED_CERTIFIERS
+            .iter()
+            .any(|trusted| certifiers.iter().any(|certifier| certifier == trusted.id))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(
+        crate::passport::get_attestation_of_key(context, &fingerprint)
+            .await?
+            .is_some(),
+    )
+}
+
+/// Returns the fingerprints of the keys that signed the message validly.
+///
+/// For encrypted messages, this is the signature the parser found.
+/// Unencrypted messages count as signed if they are `multipart/signed` (RFC 3156)
+/// and the detached signature is valid for a key that is known:
+/// the own key, a key the signature names as its issuer or a key of the sender.
+/// Keys from the Autocrypt header and attached keys of the message are known
+/// as the parser imports them.
+async fn valid_signers(
+    context: &Context,
+    mime_parser: &MimeMessage,
+    imf_raw: &[u8],
+) -> Result<Vec<Fingerprint>> {
+    if let Some((fingerprint, _)) = &mime_parser.signature {
+        return Ok(vec![fingerprint.clone()]);
+    }
+    if mime_parser.was_encrypted() {
+        return Ok(Vec::new());
+    }
+    let Ok(mail) = mailparse::parse_mail(imf_raw) else {
+        return Ok(Vec::new());
+    };
+    if mail.ctype.mimetype != "multipart/signed" {
+        return Ok(Vec::new());
+    }
+    let [_content, signature_part] = &mail.subparts[..] else {
+        return Ok(Vec::new());
+    };
+    let Ok(signature) = signature_part.get_body_raw() else {
+        return Ok(Vec::new());
+    };
+
+    let mut keyring = crate::key::load_self_public_keyring(context).await?;
+    let mut key_blobs: Vec<Vec<u8>> = Vec::new();
+    for issuer in crate::pgp::detached_signature_issuers(&signature).unwrap_or_default() {
+        key_blobs.extend(
+            context
+                .sql
+                .query_map_vec(
+                    "SELECT public_key FROM public_keys WHERE fingerprint=?",
+                    (issuer.hex(),),
+                    |row| {
+                        let bytes: Vec<u8> = row.get(0)?;
+                        Ok(bytes)
+                    },
+                )
+                .await?,
+        );
+    }
+    // Old signatures name the ID of the key only: try the keys known for the sender.
+    key_blobs.extend(
+        context
+            .sql
+            .query_map_vec(
+                "SELECT public_key FROM public_keys
+                 WHERE fingerprint IN
+                 (SELECT fingerprint FROM contacts WHERE addr=? COLLATE NOCASE AND fingerprint!='')",
+                (&mime_parser.from.addr,),
+                |row| {
+                    let bytes: Vec<u8> = row.get(0)?;
+                    Ok(bytes)
+                },
+            )
+            .await?,
+    );
+    for blob in key_blobs {
+        if let Ok(key) = SignedPublicKey::from_slice(&blob) {
+            keyring.push(key);
+        }
+    }
+
+    let signers = crate::decrypt::validate_detached_signature(&mail, &keyring)
+        .map(|(_content, signers)| signers)
+        .unwrap_or_default();
+    Ok(signers.into_iter().collect())
+}
+
+/// Returns whether the message fetched by the transport has to be dropped
+/// because the transport only accepts certified messages
+/// and the message is not signed by a certified key.
+///
+/// Transports are set to accept certified messages only
+/// by adding their address to [`Config::CertifiedOnlyTransports`].
+/// Such a transport accepts messages with a valid signature
+/// of a key that is certified by a trusted certifier or by a passport,
+/// so that the user knows who is talking to them.
+/// Messages signed by the own key are accepted as well,
+/// these are copies of messages sent by other devices of the user.
+/// SecureJoin messages are accepted: the first ones cannot be signed
+/// as the keys are not exchanged yet, and they are answered only
+/// if the sender knows a secret from an invitation of the user.
+pub(crate) async fn is_rejected_by_transport(
+    context: &Context,
+    transport_id: u32,
+    mime_parser: &MimeMessage,
+    imf_raw: &[u8],
+) -> Result<bool> {
+    let Some(certified_only) = context.get_config(Config::CertifiedOnlyTransports).await? else {
+        return Ok(false);
+    };
+    if certified_only.trim().is_empty() {
+        return Ok(false);
+    }
+    let Some(transport_addr) = context
+        .sql
+        .query_row_optional(
+            "SELECT addr FROM transports WHERE id=?",
+            (transport_id,),
+            |row| {
+                let addr: String = row.get(0)?;
+                Ok(addr)
+            },
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    if !certified_only
+        .split_whitespace()
+        .any(|addr| addr_cmp(addr, &transport_addr))
+    {
+        return Ok(false);
+    }
+    if mime_parser.get_header(HeaderDef::SecureJoin).is_some() {
+        return Ok(false);
+    }
+
+    let self_fingerprint = crate::key::self_fingerprint_opt(context).await?;
+    for signer in valid_signers(context, mime_parser, imf_raw).await? {
+        if self_fingerprint.is_some_and(|fingerprint| fingerprint == signer.hex())
+            || is_key_certified(context, &signer).await?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Imports the certifications of an own or received public key, logging errors only.
 pub(crate) async fn save_key_certifications_or_log(context: &Context, key: &SignedPublicKey) {
     if let Err(err) = save_key_certifications(context, key).await {
@@ -1099,6 +1273,109 @@ mod tests {
         let rcvd = bob.recv_msg(&sent).await;
         let contact = Contact::get_by_id(&bob, rcvd.from_id).await?;
         assert!(contact.get_key_certifiers(&bob).await?.is_empty());
+
+        Ok(())
+    }
+
+    /// Receives the message as if the transport of the profile fetched it.
+    async fn receive_by_transport(
+        context: &TestContext,
+        sent: &crate::test_utils::SentMessage<'_>,
+    ) -> Result<bool> {
+        let transport_id: u32 = context
+            .sql
+            .query_get_value("SELECT MIN(id) FROM transports", ())
+            .await?
+            .unwrap();
+        let mail = mailparse::parse_mail(sent.payload().as_bytes())?;
+        let rfc724_mid = crate::imap::prefetch_get_message_id(&mail.headers).unwrap();
+        let received = crate::receive_imf::receive_imf_inner(
+            context,
+            Some(transport_id),
+            &rfc724_mid,
+            sent.payload().as_bytes(),
+            false,
+        )
+        .await?
+        .unwrap();
+        Ok(!received.chat_id.is_trash())
+    }
+
+    /// Tests that a transport accepting certified messages only
+    /// drops everything that is not signed by a certified key.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_certified_only_transport() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let carol = carol().await;
+        let alice = tcm.alice().await;
+        alice.allow_unencrypted().await?;
+        let bob = tcm.bob().await;
+        bob.allow_unencrypted().await?;
+        let bob_addr = bob.get_primary_self_addr().await?;
+
+        // Without the setting, everything is accepted.
+        let alice_email_chat = alice.create_email_chat(&bob).await;
+        let sent = alice.send_text(alice_email_chat.id, "unsigned 1").await;
+        assert!(receive_by_transport(&bob, &sent).await?);
+
+        // The setting is per transport.
+        bob.set_config(Config::CertifiedOnlyTransports, Some("other@example.org"))
+            .await?;
+        let sent = alice.send_text(alice_email_chat.id, "unsigned 2").await;
+        assert!(receive_by_transport(&bob, &sent).await?);
+
+        bob.set_config(
+            Config::CertifiedOnlyTransports,
+            Some(&format!("other@example.org {}", bob_addr.to_uppercase())),
+        )
+        .await?;
+
+        // Unsigned messages are dropped, whether the sender has a certified key or not.
+        let sent = alice.send_text(alice_email_chat.id, "unsigned 3").await;
+        assert!(!receive_by_transport(&bob, &sent).await?);
+        let carol_email_chat = carol.create_email_chat(&bob).await;
+        let sent = carol.send_text(carol_email_chat.id, "unsigned 4").await;
+        assert!(!receive_by_transport(&bob, &sent).await?);
+        // Messages not coming from a transport are not affected.
+        let sent = carol.send_text(carol_email_chat.id, "unsigned 5").await;
+        bob.recv_msg(&sent).await;
+
+        // Signed, unencrypted messages are accepted if the key is certified.
+        alice.set_config_bool(Config::SignUnencrypted, true).await?;
+        carol.set_config_bool(Config::SignUnencrypted, true).await?;
+        let sent = alice.send_text(alice_email_chat.id, "signed 1").await;
+        assert!(sent.payload().contains("multipart/signed"));
+        assert!(!receive_by_transport(&bob, &sent).await?);
+        let sent = carol.send_text(carol_email_chat.id, "signed 2").await;
+        assert!(sent.payload().contains("multipart/signed"));
+        assert!(receive_by_transport(&bob, &sent).await?);
+
+        // A signature that does not fit the content does not count.
+        let mut forged = carol.send_text(carol_email_chat.id, "signed 3").await;
+        forged.payload = forged.payload.replace("signed 3", "forged 3");
+        assert!(forged.payload().contains("forged 3"));
+        assert!(!receive_by_transport(&bob, &forged).await?);
+
+        // The same goes for encrypted messages.
+        let chat = alice.create_chat(&bob).await;
+        let sent = alice.send_text(chat.id, "encrypted 1").await;
+        assert!(!receive_by_transport(&bob, &sent).await?);
+        let chat = carol.create_chat(&bob).await;
+        let sent = carol.send_text(chat.id, "encrypted 2").await;
+        assert!(receive_by_transport(&bob, &sent).await?);
+
+        // Copies of own messages are accepted.
+        let bob2 = tcm.bob().await;
+        let chat = bob2.create_chat(&alice).await;
+        let sent = bob2.send_text(chat.id, "own").await;
+        assert!(receive_by_transport(&bob, &sent).await?);
+
+        // Switching the setting off accepts everything again.
+        bob.set_config(Config::CertifiedOnlyTransports, None)
+            .await?;
+        let chat = alice.create_chat(&bob).await;
+        let sent = alice.send_text(chat.id, "encrypted 3").await;
+        assert!(receive_by_transport(&bob, &sent).await?);
 
         Ok(())
     }

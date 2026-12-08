@@ -179,7 +179,7 @@ pub(crate) async fn receive_imf_from_inbox(
     imf_raw: &[u8],
     seen: bool,
 ) -> Result<Option<ReceivedMsg>> {
-    receive_imf_inner(context, rfc724_mid, imf_raw, seen).await
+    receive_imf_inner(context, None, rfc724_mid, imf_raw, seen).await
 }
 
 async fn get_to_and_past_contact_ids(
@@ -462,8 +462,12 @@ async fn get_to_and_past_contact_ids(
 /// downloaded again, sets `chat_id=ChatId::TRASH` and returns `Ok(Some(…))`.
 /// If the message is so wrong that we didn't even create a database entry,
 /// returns `Ok(None)`.
+///
+/// `transport_id` is the transport that fetched the message,
+/// `None` if the message does not come from a transport.
 pub(crate) async fn receive_imf_inner(
     context: &Context,
+    transport_id: Option<u32>,
     rfc724_mid: &str,
     imf_raw: &[u8],
     seen: bool,
@@ -528,6 +532,22 @@ pub(crate) async fn receive_imf_inner(
         && context.get_config_bool(Config::ForceEncryption).await?
     {
         warn!(context, "Fetched unencrypted message, ignoring");
+        return trash().await;
+    }
+
+    if let Some(transport_id) = transport_id
+        && crate::key_certification::is_rejected_by_transport(
+            context,
+            transport_id,
+            &mime_parser,
+            imf_raw,
+        )
+        .await?
+    {
+        info!(
+            context,
+            "Fetched message without signature of a certified key (TRASH)."
+        );
         return trash().await;
     }
 

@@ -355,6 +355,17 @@ pub fn valid_signature_fingerprints(
     ret_signature_fingerprints
 }
 
+/// Returns the fingerprints of the keys that issued the detached signature, as far as it tells.
+pub fn detached_signature_issuers(signature: &[u8]) -> Result<Vec<Fingerprint>> {
+    let detached_signature = DetachedSignature::from_armor_single(Cursor::new(signature))?.0;
+    Ok(detached_signature
+        .signature
+        .issuer_fingerprint()
+        .into_iter()
+        .map(|fingerprint| Fingerprint::from(fingerprint.clone()))
+        .collect())
+}
+
 /// Validates detached signature.
 pub fn pk_validate(
     content: &[u8],

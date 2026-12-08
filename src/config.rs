@@ -476,6 +476,14 @@ pub enum Config {
     /// and incoming unencrypted messages are not fetched and not processed.
     #[strum(props(default = "1"))]
     ForceEncryption,
+
+    /// Addresses of the transports that only accept certified messages, separated by spaces.
+    ///
+    /// A message received by one of these transports is dropped
+    /// unless it has a valid signature of a key that is certified
+    /// by a trusted certifier or by a passport, or of the own key,
+    /// see `crate::key_certification::is_rejected_by_transport()`.
+    CertifiedOnlyTransports,
 }
 
 impl Config {

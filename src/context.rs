@@ -991,6 +991,12 @@ impl Context {
                 .to_string(),
         );
         res.insert(
+            "certified_only_transports",
+            self.get_config(Config::CertifiedOnlyTransports)
+                .await?
+                .unwrap_or_default(),
+        );
+        res.insert(
             "last_autorelay",
             self.get_config_i64(Config::LastAutorelay)
                 .await?

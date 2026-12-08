@@ -470,6 +470,11 @@ char*           dc_get_blobdir               (const dc_context_t* context);
  *                       1 = Contacts (default, does not include contact requests),
  *                       2 = Nobody (calls never result in a notification).
  * - `force_encryption` = 1 (default) to force encryption, 0 to allow unencrypted messages.
+ * - `certified_only_transports` = addresses of the transports that only accept certified messages,
+ *                       separated by spaces. A message received by one of these transports is dropped
+ *                       unless it has a valid signature of a key that is certified
+ *                       by a trusted certifier or by a passport, see dc_contact_get_key_certifiers().
+ *                       Messages signed by the own key are accepted, too.
  *
  * Also, there are configs that are only needed
  * if you want to use the deprecated dc_configure() API, such as:
